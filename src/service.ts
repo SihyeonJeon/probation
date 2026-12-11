@@ -57,7 +57,10 @@ export async function createService(env = process.env, serverless = false) {
     } finally { await unlink(pending).catch(() => {}); }
     return createPrivateKey(await readFile(keyPath));
   }
-  if (serverless && (!env.BLOB_READ_WRITE_TOKEN || provider === "qemu")) throw new Error("A cloud sandbox and private Blob token are required.");
+  if (serverless && (provider === "qemu" || (!env.BLOB_READ_WRITE_TOKEN &&
+    (!env.TRIAL_DATA_DIR?.startsWith("/tmp/") || env.TRIAL_DATA_DIR.split("/").includes(".."))))) {
+    throw new Error("A cloud sandbox and a private Blob token or temporary directory are required.");
+  }
   const receiptKey = env.RECEIPT_PRIVATE_KEY ? createPrivateKey(env.RECEIPT_PRIVATE_KEY)
     : env.RECEIPT_KEY_FILE ? createPrivateKey(await readFile(env.RECEIPT_KEY_FILE))
     : provider === "qemu" ? await localKey() : undefined;
@@ -92,7 +95,7 @@ export async function createService(env = process.env, serverless = false) {
   const concurrent = z.coerce.number().int().min(1).max(3).parse(env.PUBLIC_DEMO_CONCURRENCY ?? "3");
   const core = new Core({ index, sandbox, store, publicUrl, receiptKey, receiptRequester, submitReceipts, extraHosts,
     maxRunning: concurrent });
-  const github = env.GITHUB_URL ? new URL(env.GITHUB_URL) : undefined;
+  const github = new URL(env.GITHUB_URL ?? "https://github.com/SihyeonJeon/probation");
   if (github && (github.origin !== "https://github.com" || github.username || github.password)) throw new Error("Use a GitHub HTTPS URL.");
   const serve = handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID, trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,
     offerSecret: env.TRIAL_OFFER_SECRET ?? (serverless ? required("TRIAL_OFFER_SECRET") : undefined), publicProbes, publicHosts, github: github?.href, cronKey: env.CRON_SECRET, warm,

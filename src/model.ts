@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-export const SERVICE_NAME = "trialrun";
+export const SERVICE_NAME = "Probation";
 export const id = z.string().regex(/^ag_[a-z0-9]{6,32}$/);
 export const sheetId = z.uuid();
 export const host = z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$/);

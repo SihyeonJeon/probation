@@ -1,6 +1,6 @@
-# Trialrun
+# Probation
 
-Trialrun tests a candidate MCP server in a disposable sandbox before an agent adopts it. The agent brings a need and proposes probe calls, and a person reviews the resulting evidence and pins the tool surface.
+Probation tests a candidate MCP server in a disposable sandbox before an agent adopts it. The agent brings a need and proposes probe calls, and a person reviews the resulting evidence and pins the tool surface.
 
 In the finished Web Fetch trial, Wellknown recorded 12 tools on the remote endpoint and the npm package listed seven. The call fetched `example.com`, while the sandbox logged connections to the npm registry and Pipeworx's gateway.
 

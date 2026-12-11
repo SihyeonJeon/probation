@@ -172,7 +172,7 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>) {
   const value: Decision | null = sheet.decision;
   if (value) {
     return '<p class="decided">' + (value.decision === "approve" ? "Approved" : "Rejected") +
-      " by a person on " + utc(value.at) + "." + (value.hash ? " Pinned surface " + hashShort(value.hash) + "." : "") +
+      " through the review page on " + utc(value.at) + "." + (value.hash ? " Pinned surface " + hashShort(value.hash) + "." : "") +
       "</p>" + (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "");
   }
   return '<form class="decision" method="post" action="/t/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +

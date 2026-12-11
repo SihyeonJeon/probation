@@ -98,7 +98,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     });
     assert.deepEqual((await Promise.all([post(), post()])).map(result => result.status).sort(), [200,409]);
     const html = await (await fetch(path)).text();
-    assert.ok(html.includes("Approved by a person"));
+    assert.ok(html.includes("Approved through the review page"));
     assert.ok(html.includes("&lt;script&gt;"));
     assert.ok(!html.includes("<script>"));
     const find = await (await fetch(base + "/api/find?need=read+text&stream=1")).text();
