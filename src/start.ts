@@ -11,7 +11,7 @@ import { FileStore } from "./store.ts";
 
 const env = process.env;
 const port = Number(env.PORT ?? 3000);
-const provider = env.SANDBOX_PROVIDER ?? "qemu";
+const provider = env.SANDBOX_PROVIDER ?? (env.SANDCOVERY_API_KEY ? "sandcovery" : "qemu");
 const listen = env.LISTEN_HOST ?? "127.0.0.1";
 const publicUrl = new URL(env.PUBLIC_URL ?? "http://127.0.0.1:" + port).origin;
 if (provider === "qemu" && (!["localhost", "127.0.0.1", "::1"].includes(listen) || !["localhost","127.0.0.1","[::1]"].includes(new URL(publicUrl).hostname))) {
@@ -22,9 +22,21 @@ function required(name: string) {
   if (!value) throw new Error(name + " is required.");
   return value;
 }
+function providerBase(setting: string | undefined, origin: string, suffix = "/api/v1") {
+  if (!setting) return undefined;
+  const value = new URL(setting);
+  if (value.origin !== origin || value.username || value.password || value.search || value.hash) {
+    throw new Error("Use the official sandbox API origin.");
+  }
+  return value.origin + (value.pathname === "/" ? suffix : value.pathname.replace(/\/$/, ""));
+}
 const sandbox = provider === "qemu" ? new QemuSandbox(env.QEMU_ASSETS ?? "/tmp/agent-stack-vm-" + process.getuid?.())
-  : provider === "sandcovery" ? new SandcoverySandbox(required("SANDCOVERY_API_KEY"))
-    : provider === "boxlite" ? new BoxLiteCloudSandbox(required("BOXLITE_API_KEY"), required("BOXLITE_IMAGE")) : null;
+  : provider === "sandcovery" ? new SandcoverySandbox(required("SANDCOVERY_API_KEY"), {
+      base: providerBase(env.SANDCOVERY_API_BASE, "https://www.sandcovery.com"),
+      freeEc2: env.SANDCOVERY_EGRESS !== "provider",
+    })
+    : provider === "boxlite" ? new BoxLiteCloudSandbox(required("BOXLITE_API_KEY"), required("BOXLITE_IMAGE"),
+      providerBase(env.BOXLITE_API_BASE, "https://api.boxlite.ai", "/v1")) : null;
 if (!sandbox) throw new Error("Choose qemu, sandcovery or boxlite.");
 const storeDirectory = env.TRIAL_DATA_DIR ?? ".data";
 async function localKey() {

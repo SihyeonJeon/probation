@@ -15,7 +15,7 @@ npm test
 npm start
 ```
 
-Open `http://127.0.0.1:3000/`. The local service creates an Ed25519 requester key in its data directory. Set `TRIAL_DATA_DIR` to a writable, persistent directory for evidence and decisions. Set `SAMPLE_TRIAL_ID` to a completed trial in that directory to show a finished example.
+Open `http://127.0.0.1:3000/`. With the local QEMU provider, the service creates an Ed25519 requester key in its data directory. Set `TRIAL_DATA_DIR` to a writable, persistent directory for evidence and decisions. Set `SAMPLE_TRIAL_ID` to a completed trial in that directory to show a finished example.
 
 ## Configure access
 
@@ -37,9 +37,11 @@ The JSON routes are `GET /api/find?need=…`, `POST /api/trials`, `GET /api/tria
 
 ## Run on a host
 
-Use `SANDBOX_PROVIDER=sandcovery` with `SANDCOVERY_API_KEY` or `SANDBOX_PROVIDER=boxlite` with `BOXLITE_API_KEY` and `BOXLITE_IMAGE`. The cloud adapters require a guest with Python, the chosen package runtime, and standard shell utilities. Set `PUBLIC_URL`, `LISTEN_HOST`, `TRIAL_DATA_DIR` and separate trial and review tokens. QEMU binds to loopback for development.
+Sandcovery is selected when `SANDCOVERY_API_KEY` is present, unless `SANDBOX_PROVIDER` is set. The default is a pinned Free-pool EC2 route for an account without provider credentials. It uses a 150-second TTL, bootstraps a pinned runtime when needed, and limits package egress to a guest proxy using a per-user firewall. Proxy observations cover candidate execution after runtime bootstrap.
 
-The file store targets a single Node service with a writable volume. A function with an ephemeral filesystem needs a durable store adapter and a separate way to hold background browser trials. Hosted sandbox accounts are required to verify the cloud adapters.
+Choose `SANDBOX_PROVIDER=boxlite` with `BOXLITE_API_KEY` and `BOXLITE_IMAGE` to use BoxLite Cloud. The image needs Python, the selected package runtime and standard shell utilities. For a hosted service, set `PUBLIC_URL`, `LISTEN_HOST`, `TRIAL_DATA_DIR` and separate trial and review tokens. QEMU binds to loopback for development.
+
+The file store targets a single Node service with a writable volume. A function with an ephemeral filesystem needs a durable store adapter and a separate way to hold background browser trials. BoxLite requires an account with capacity before a trial can run.
 
 ## License
 

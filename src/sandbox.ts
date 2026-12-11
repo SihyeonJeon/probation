@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import { gzipSync } from "node:zlib";
 import { destinations, type ProbeResult, type Target, type Tool, type TrialInput, SERVICE_NAME } from "./model.ts";
 
 const probeFile = new URL("../guest/probe.py", import.meta.url);
@@ -18,6 +19,11 @@ export type RunResult = {
   cleanup: "destroyed" | "failed" | "not_created" | "unknown";
   network?: NetworkHit[];
   networkMethod: string;
+  providerFacts?: {
+    provider?: string; slug?: string; createMs: number; execMs?: number; destroyMs?: number;
+    vcpu?: number; memoryMib?: number;
+    estimatedMicroUsd?: number; startedAt?: string; endedAt?: string; egressMode?: string;
+  };
 };
 export type SandboxRequest = {
   target: Target; calls: TrialInput["calls"]; extraHosts: string[]; expectedTools?: Tool[];
@@ -38,7 +44,12 @@ function digestReport(output: string): ProbeResult {
   const lines = output.split("\n");
   const report = lines.findLast(line => line.startsWith("REPORT "));
   if (report) {
-    try { return JSON.parse(report.slice(7)) as ProbeResult; } catch {}
+    try {
+      const result = JSON.parse(report.slice(7)) as ProbeResult;
+      const bootstrap = /^BOOTSTRAP_MS (\d+)\r?$/m.exec(output);
+      if (bootstrap) result.timingsMs.runtimeBootstrap = Number(bootstrap[1]);
+      return result;
+    } catch {}
   }
   const stage = lines.findLast(line => /^STAGE [a-z_]+\r?$/.test(line))?.trim().slice(6);
   return failure(stage ?? "sandbox_exec", "no_guest_report");
@@ -131,19 +142,30 @@ export class QemuSandbox implements Sandbox {
   }
 }
 
-async function cloudCommand(input: SandboxRequest) {
-  const source = (await readFile(probeFile)).toString("base64");
-  const config = Buffer.from(JSON.stringify(reporter(input, true))).toString("base64");
+async function cloudCommand(input: SandboxRequest, freeEc2 = false) {
+  const source = gzipSync(await readFile(probeFile)).toString("base64");
+  const config = gzipSync(JSON.stringify({ ...reporter(input, true), enforceProxy: freeEc2 })).toString("base64");
+  let bootstrap = "";
+  if (freeEc2 && input.target.kind !== "remote") {
+    const script = (await readFile(new URL("../guest/bootstrap.sh", import.meta.url))).toString("base64");
+    bootstrap = "echo STAGE runtime_bootstrap; began=$(date +%s%3N); " +
+      "printf '%s' '" + script + "' | base64 -d > bootstrap.sh; " +
+      "sh bootstrap.sh " + input.target.kind + "; echo BOOTSTRAP_MS $(($(date +%s%3N)-began)); ";
+  }
   return "set -eu; umask 077; d=$(mktemp -d); cd \"$d\"; " +
-    "printf '%s' '" + source + "' | base64 -d > probe.py; " +
-    "printf '%s' '" + config + "' | base64 -d > config.json; " +
-    "ulimit -f 4096; env -i PATH=\"$PATH\" LANG=C.UTF-8 timeout -k 2 100 python3 probe.py config.json";
+    "printf '%s' '" + source + "' | base64 -d | gzip -dc > probe.py; " +
+    "printf '%s' '" + config + "' | base64 -d | gzip -dc > config.json; " +
+    bootstrap + "chmod -R a+rX runtime 2>/dev/null || true; " +
+    "ulimit -f 4096; env -i PATH=\"$d/runtime/bin:$PATH\" LANG=C.UTF-8 timeout -k 2 95 python3 probe.py config.json";
 }
 type Json = Record<string, any>;
 
 class ProviderError extends Error {
   readonly status: number;
-  constructor(status: number) { super("Sandbox provider request failed."); this.status = status; }
+  readonly detail?: string;
+  constructor(status: number, detail?: string) {
+    super("Sandbox provider request failed."); this.status = status; this.detail = detail;
+  }
 }
 async function cloud(base: string, key: string, path: string, method: string, body?: unknown, headers?: Record<string,string>, timeout = 110_000): Promise<Json> {
   const response = await fetch(base + path, {
@@ -152,25 +174,71 @@ async function cloud(base: string, key: string, path: string, method: string, bo
       ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw new ProviderError(response.status);
   const raw = await response.text();
+  if (!response.ok) {
+    let detail: string | undefined;
+    try {
+      const body = JSON.parse(raw) as Json;
+      if (typeof body.message === "string") detail = body.message.slice(0, 800);
+    } catch {}
+    throw new ProviderError(response.status, detail);
+  }
   return raw.trim() ? JSON.parse(raw) as Json : {};
 }
 function cloudError(stage: string, error: unknown) {
   const result = failure(stage, error instanceof ProviderError ? "provider_http_error"
     : error instanceof Error && error.name === "TimeoutError" ? "provider_deadline" : "provider_unavailable");
-  if (error instanceof ProviderError) result.failure!.status = error.status;
+  if (error instanceof ProviderError) {
+    result.failure!.status = error.status;
+    result.diagnostic = error.detail;
+  }
   return result;
 }
 function cloudNetwork(probe: ProbeResult) {
-  return Array.isArray(probe.destinations) ? summarize(probe.destinations.map(host => [host, undefined])) : undefined;
+  return Array.isArray(probe.networkEvents) ? summarize(probe.networkEvents.map(event => [event.host, event.stage]))
+    : Array.isArray(probe.destinations) ? summarize(probe.destinations.map(host => [host, undefined])) : undefined;
+}
+
+async function uploadSandFile(base: string, key: string, sandboxPath: string, path: string, body: string) {
+  const response = await fetch(base + sandboxPath + "/files/content?" + new URLSearchParams({ path }), {
+    method: "PUT", redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers: { Authorization: "Bearer " + key, "Content-Type": "application/octet-stream" }, body,
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null) as Json | null;
+    throw new ProviderError(response.status, typeof data?.message === "string" ? data.message.slice(0, 800) : undefined);
+  }
+}
+
+async function prepareSandRun(base: string, key: string, path: string, input: SandboxRequest, freeEc2: boolean) {
+  const directory = "/tmp/mcp-probe-" + randomUUID();
+  const bootstrap = freeEc2 && input.target.kind !== "remote";
+  const prepared = await cloud(base, key, path + "/exec", "POST", {
+    command: "umask 077; mkdir " + directory, timeout_seconds: 10,
+  });
+  if (prepared.exit_code !== 0) throw new Error("Sandbox workspace unavailable.");
+  const files = [
+    ["probe.py", await readFile(probeFile, "utf8")],
+    ["config.json", JSON.stringify({ ...reporter(input, true), enforceProxy: freeEc2 })],
+  ];
+  if (bootstrap) files.push(["bootstrap.sh", await readFile(new URL("../guest/bootstrap.sh", import.meta.url), "utf8")]);
+  for (const [name, content] of files) await uploadSandFile(base, key, path, directory + "/" + name, content);
+  const setup = bootstrap ? "echo STAGE runtime_bootstrap; began=$(date +%s%3N); sh bootstrap.sh " + input.target.kind +
+    "; echo BOOTSTRAP_MS $(($(date +%s%3N)-began)); chmod -R a+rX runtime; " : "";
+  return "set -eu; umask 077; cd " + directory + "; " + setup +
+    "ulimit -f 4096; env -i PATH=\"$PWD/runtime/bin:$PATH\" LANG=C.UTF-8 timeout -k 2 88 python3 probe.py config.json";
 }
 
 export class SandcoverySandbox implements Sandbox {
   readonly name = "Sandcovery";
   private readonly key: string;
-  private readonly base = "https://www.sandcovery.com/api/v1";
-  constructor(key: string) { this.key = key; }
+  private readonly base: string;
+  private readonly freeEc2: boolean;
+  constructor(key: string, options: { base?: string; freeEc2?: boolean } = {}) {
+    this.key = key;
+    this.base = options.base ?? "https://www.sandcovery.com/api/v1";
+    this.freeEc2 = options.freeEc2 ?? true;
+  }
   async run(input: SandboxRequest, progress?: Stage): Promise<RunResult> {
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
@@ -178,11 +246,14 @@ export class SandcoverySandbox implements Sandbox {
     let readyMs: number | undefined;
     let cleanup: RunResult["cleanup"] = "unknown";
     let probe: ProbeResult;
+    let providerFacts: RunResult["providerFacts"];
     let stage = "sandbox_start";
     try {
       const idempotency = { "Idempotency-Key": randomUUID() };
-      const spec = { slug: "sandcovery/2x4:fastest", ttl_seconds: 240,
-        egress: { mode: "allowlist", destinations: destinations(input.target, input.extraHosts) } };
+      const spec = this.freeEc2
+        ? { slug: "ec2/2x4", ttl_seconds: 150, provider: { only: ["ec2"], allow_fallbacks: false } }
+        : { slug: "sandcovery/2x4:fastest", ttl_seconds: 150,
+          egress: { mode: "allowlist", destinations: destinations(input.target, input.extraHosts) } };
       const create = () => cloud(this.base, this.key, "/sandboxes", "POST", spec, idempotency, 55_000);
       let created: Json;
       try { created = await create(); } catch (error) {
@@ -191,27 +262,51 @@ export class SandcoverySandbox implements Sandbox {
       }
       if (!/^sbx_[a-zA-Z0-9_-]+$/.test(created.id ?? "")) throw new Error("Invalid sandbox response.");
       path = "/sandboxes/" + created.id;
-      if (created.status !== "running" || created.egress?.mode !== "allowlist") {
+      providerFacts = { provider: created.provider, slug: created.slug, createMs: elapsed(),
+        egressMode: created.egress?.mode, startedAt: created.started_at, vcpu: created.vcpu, memoryMib: created.memory_mib };
+      if (created.status !== "running" || (this.freeEc2 ? created.provider !== "ec2" :
+        created.egress?.mode !== "allowlist")) {
         throw new Error("Sandbox policy unavailable.");
       }
       readyMs = elapsed();
       progress?.("sandbox_ready", readyMs);
+      stage = "sandbox_upload";
+      const command = await prepareSandRun(this.base, this.key, path, input, this.freeEc2);
       stage = "sandbox_exec";
+      const execStarted = elapsed();
       const result = await cloud(this.base, this.key, path + "/exec", "POST", {
-        command: await cloudCommand(input), timeout_seconds: 105,
-      });
+        command, timeout_seconds: 120,
+      }, undefined, 130_000);
+      providerFacts.execMs = elapsed() - execStarted;
       probe = digestReport(result.stdout ?? "");
+      if (probe.failure?.code === "no_guest_report" && typeof result.stderr === "string" && result.stderr.trim()) {
+        probe.diagnostic = result.stderr.slice(0, 2048);
+      }
     } catch (error) {
       probe = cloudError(stage, error);
       if (!path && error instanceof ProviderError && error.status < 500) cleanup = "not_created";
     } finally {
       if (path) {
-        try { await cloud(this.base, this.key, path, "DELETE", undefined, undefined, 15_000); cleanup = "destroyed"; }
-        catch { cleanup = "failed"; }
+        const destroying = elapsed();
+        try {
+          await cloud(this.base, this.key, path, "DELETE", undefined, undefined, 15_000);
+          cleanup = "destroyed";
+          if (providerFacts) providerFacts.destroyMs = elapsed() - destroying;
+        } catch { cleanup = "failed"; }
       }
     }
-    return { probe, ms: elapsed(), readyMs, cleanup, network: cloudNetwork(probe),
-      networkMethod: "Successful connections through the guest HTTPS proxy. Direct traffic and gateway-side requests are outside this view." };
+    const ms = elapsed();
+    if (cleanup === "destroyed" && path && providerFacts) {
+      const final = await cloud(this.base, this.key, path, "GET", undefined, undefined, 5000).catch(() => null);
+      if (final) {
+        providerFacts.endedAt = final.ended_at;
+        providerFacts.estimatedMicroUsd = final.cost?.estimated_micro_usd;
+      }
+    }
+    return { probe, ms, readyMs, cleanup, providerFacts, network: cloudNetwork(probe),
+      networkMethod: this.freeEc2
+        ? "Successful guest-proxy connections after runtime bootstrap. Package processes run with guest firewall rules. Provider traffic, bootstrap and gateway-side requests are outside this view."
+        : "Successful guest-proxy connections. Direct traffic and gateway-side requests are outside this view." };
   }
 }
 
@@ -219,8 +314,10 @@ export class BoxLiteCloudSandbox implements Sandbox {
   readonly name = "BoxLite Cloud";
   private readonly key: string;
   private readonly image: string;
-  private readonly base = "https://api.boxlite.ai/v1";
-  constructor(key: string, image: string) { this.key = key; this.image = image; }
+  private readonly base: string;
+  constructor(key: string, image: string, base = "https://api.boxlite.ai/v1") {
+    this.key = key; this.image = image; this.base = base;
+  }
   async run(input: SandboxRequest, progress?: Stage): Promise<RunResult> {
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);

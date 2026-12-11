@@ -131,6 +131,7 @@ export class Core {
       startedAt: pending.startedAt, finishedAt: new Date().toISOString(), candidateId: input.candidateId, need: input.need,
       candidate: { untrustedData: { name: index.record?.declared?.name, handle: index.record?.handle } },
       target, extraHosts: input.extraHosts, provider: this.options.sandbox.name,
+      providerFacts: run.providerFacts,
       surface, difference: diff, cleanup: run.cleanup,
       failure: run.probe.failure ?? (run.cleanup === "failed" ? { stage: "cleanup", code: "destroy_failed" } : null),
       index: {

@@ -166,7 +166,9 @@ export async function renderSheet(sheet: DisplaySheet) {
     sheet.target ? status(sheet) + " " + quote(sheet.target.version) : "";
   const head = '<h1 class="sheet">' + quote(sheetName(sheet)) + (targetDescription ? ", trial of " + targetDescription : "") + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
-    " sandbox · " + seconds(sheet.timeline.sandboxMs) + (sheet.cleanup === "destroyed" ? " · sandbox destroyed" : "") + '</p>' +
+    " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
+      ? ", " + sheet.providerFacts.vcpu + " vCPU " + (sheet.providerFacts.memoryMib / 1024) + " GiB" : "") +
+    " · " + seconds(sheet.timeline.sandboxMs) + (sheet.cleanup === "destroyed" ? " · sandbox destroyed" : "") + '</p>' +
     '<p class="facts">' + (sheet.need ? "need: " + escape(sheet.need) + " · " : "") +
     '<a href="' + escape(recordLink(sheet.candidate.untrustedData.handle, sheet.candidateId)) + '">Wellknown record</a> · ' +
     '<a href="/t/' + attr(sheet.id) + '.json">this sheet as JSON</a></p>';
@@ -191,7 +193,7 @@ export async function renderSheet(sheet: DisplaySheet) {
   const timeline = [];
   if (sheet.timeline.readyMs !== undefined) timeline.push(stageRow("Sandbox ready", sheet.timeline.readyMs));
   for (const [key, ms] of Object.entries(sheet.timeline.measurementsMs)) {
-    const labels: Record<string,string> = { install:"Package installed", initialize:"Server answered initialize",
+    const labels: Record<string,string> = { runtimeBootstrap:"Guest runtime ready", install:"Package installed", initialize:"Server answered initialize",
       installAndInitialize:"Package installed and server answered initialize", toolsList:"tools/list answered" };
     const startStage = key === "install" ? "install" : key === "toolsList" ? "tools_list" : "initialize";
     const start = sheet.timeline.stages.find(stage => stage.name === startStage)?.ms;

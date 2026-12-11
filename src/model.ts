@@ -36,6 +36,7 @@ export type ProbeResult = {
   timingsMs: Record<string, number>;
   files?: string[];
   destinations?: string[];
+  networkEvents?: { host: string; stage: string }[];
   diagnostic?: string;
 };
 

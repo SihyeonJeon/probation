@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import pathlib
+import pwd
 import select
 import socket
 import socketserver
@@ -16,7 +17,8 @@ import ipaddress
 
 LIMIT = 512 * 1024
 FIELDS = ("description", "inputSchema", "outputSchema", "title", "annotations")
-SHARED = {"timingsMs": {}, "calls": [], "destinations": []}
+SHARED = {"timingsMs": {}, "calls": [], "destinations": [], "networkEvents": []}
+CURRENT_STAGE = "sandbox_ready"
 
 
 class Failure(Exception):
@@ -51,7 +53,9 @@ class Proxy(socketserver.StreamRequestHandler):
             if not addresses or any(not ipaddress.ip_address(entry[4][0]).is_global for entry in addresses):
                 return
             stream = socket.create_connection((addresses[0][4][0], 443), timeout=8)
-            SHARED["destinations"].append(hostname)
+            if len(SHARED["destinations"]) < 500:
+                SHARED["destinations"].append(hostname)
+                SHARED["networkEvents"].append({"host": hostname, "stage": CURRENT_STAGE})
             self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             self.wfile.flush()
             while True:
@@ -69,6 +73,24 @@ class Proxy(socketserver.StreamRequestHandler):
         finally:
             if stream:
                 stream.close()
+
+
+def stage_event(stage):
+    global CURRENT_STAGE
+    CURRENT_STAGE = stage
+    print("STAGE " + stage, flush=True)
+
+
+def lock_network(uid, port):
+    for program, address in (("iptables", "127.0.0.1"), ("ip6tables", "::1")):
+        try:
+            owner = ["-m", "owner", "--uid-owner", str(uid)]
+            subprocess.run([program, "-I", "OUTPUT", "1", *owner, "-j", "REJECT"], check=True, timeout=6)
+            if program == "iptables":
+                subprocess.run([program, "-I", "OUTPUT", "1", *owner, "-o", "lo", "-p", "tcp",
+                                "-d", address, "--dport", str(port), "-j", "ACCEPT"], check=True, timeout=6)
+        except (OSError, subprocess.SubprocessError):
+            raise Failure("guest_egress_policy_unavailable") from None
 
 
 def configure_proxy(allowed, env):
@@ -144,9 +166,9 @@ def check(message, expected):
 
 
 class Stdio:
-    def __init__(self, command, env, stderr):
+    def __init__(self, command, env, stderr, identity):
         self.child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=stderr, env=env, start_new_session=True, bufsize=0)
+                                      stderr=stderr, env=env, start_new_session=True, bufsize=0, **identity)
         self.pending = bytearray()
 
     def call(self, body):
@@ -220,19 +242,30 @@ def trial(config):
     result = SHARED
     stage = "sandbox_ready"
     client = None
+    identity = {}
     log = (base / "stderr").open("w+b")
     try:
         proxy = configure_proxy(config["allowedHosts"], env) if config.get("proxy") else None
+        if config.get("enforceProxy"):
+            stage = "sandbox_network"
+            stage_event(stage)
+            nobody = pwd.getpwnam("nobody")
+            lock_network(nobody.pw_uid, proxy)
+            base.chmod(0o711)
+            for directory in (work, home):
+                os.chown(directory, nobody.pw_uid, nobody.pw_gid)
+                directory.chmod(0o700)
+            identity = {"user": nobody.pw_uid, "group": nobody.pw_gid, "extra_groups": []}
         if target["kind"] == "remote":
             client = Remote(target["url"], proxy)
         else:
             if target["kind"] == "npm":
                 spec = target["name"] + "@" + target["version"]
                 stage = "install"
-                print("STAGE " + stage, flush=True)
+                stage_event(stage)
                 started = time.monotonic()
                 install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", "--package-lock=false", spec],
-                                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45)
+                                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45, **identity)
                 result["timingsMs"]["install"] = ms(started)
                 if install.returncode:
                     raise Failure("install_failed")
@@ -241,10 +274,10 @@ def trial(config):
                 command = ["uvx", "--from", target["name"] + "==" + target["version"],
                            target.get("executable", target["name"])]
             stage = "start"
-            print("STAGE " + stage, flush=True)
-            client = Stdio(command, env, log)
+            stage_event(stage)
+            client = Stdio(command, env, log, identity)
         stage = "initialize"
-        print("STAGE " + stage, flush=True)
+        stage_event(stage)
         started = time.monotonic()
         initial = present(client.call({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -257,7 +290,7 @@ def trial(config):
         result["timingsMs"][init_key] = ms(started)
         client.call({"jsonrpc": "2.0", "method": "notifications/initialized"})
         stage = "tools_list"
-        print("STAGE " + stage, flush=True)
+        stage_event(stage)
         started = time.monotonic()
         tools = []
         cursor = None
@@ -279,7 +312,7 @@ def trial(config):
         result["timingsMs"]["toolsList"] = ms(started)
         stage = "probe"
         if config["calls"]:
-            print("STAGE " + stage, flush=True)
+            stage_event(stage)
             expected = config.get("expectedTools")
             if not isinstance(expected, list) or comparable(tools) != comparable(expected):
                 raise Failure("surface_mismatch")
