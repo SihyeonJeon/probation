@@ -70,7 +70,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
   const sampleId = "ae00d99a-76b9-4d91-8c81-b1415a110ecc";
   const server = createServer(handler(core, { publicUrl: "https://trial.example.com", trialKey: "runner", reviewKey: "reviewer",
     sampleId, offerSecret: "test-offer", publicProbes: { [candidateId]: [{ tool: "read", arguments: { url: remote } }] },
-    hourlyCap: 1, github: "https://github.com/example" }));
+    hourlyCap: 2, github: "https://github.com/example" }));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -117,10 +117,35 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     const demo = () => fetch(base + "/api/demo", {
       method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ offer }),
     });
-    const frames = (await (await demo()).text()).trim().split("\n").map(line => JSON.parse(line));
+    const started = await demo();
+    const frames = (await started.text()).trim().split("\n").map(line => JSON.parse(line));
     assert.ok(frames[0].html.includes("Timeline"));
     assert.ok(frames.at(-1).html.includes("example.com/mcp"));
     assert.ok(frames.at(-1).url.startsWith("/t/"));
+    const browserSheet = base + frames.at(-1).url;
+    const id = new URL(browserSheet).pathname.split("/").at(-1);
+    const cookies = started.headers.getSetCookie();
+    assert.equal(cookies.length, 2);
+    assert.ok(cookies.every(cookie => cookie.includes("HttpOnly") && cookie.includes("SameSite=Lax") && cookie.includes(id!)));
+    const cookie = cookies[0].split(";")[0];
+    const visitor = { Cookie: cookie };
+    const decisionEndpoint = base + "/api/trials/" + id + "/decision";
+    const approve = (url: string, headers: Record<string,string>) => fetch(url, {
+      method: "POST", redirect: "manual", headers, body: new URLSearchParams({ decision: "approve" }),
+    });
+    assert.match(await (await fetch(browserSheet)).text(), /The person who started this trial decides it/);
+    assert.match(await (await fetch(browserSheet, { headers: visitor })).text(), /Approve for this need/);
+    assert.equal((await approve(decisionEndpoint, {})).status, 401);
+    assert.equal((await approve(base + "/api/trials/" + initial.id + "/decision", visitor)).status, 401);
+    assert.equal((await approve(decisionEndpoint, visitor)).status, 303);
+    assert.equal((await approve(decisionEndpoint, visitor)).status, 409);
+    const reviewed = await (await fetch(browserSheet)).text();
+    assert.match(reviewed, /Approved through the review page/);
+    assert.doesNotMatch(reviewed, /Recheck now|form class="decision"/);
+    const browserRecheck = base + "/api/trials/" + id + "/recheck?stream=1";
+    assert.equal((await fetch(browserRecheck, { method: "POST" })).status, 401);
+    const checked = await (await fetch(browserRecheck, { method: "POST", headers: visitor })).text();
+    assert.ok(checked.includes('"state":"matches"'));
     const anonymousFind = await (await fetch(base + "/api/find?need=read+text&stream=1")).text();
     assert.ok(anonymousFind.includes("Run a trial") && anonymousFind.includes("candidates"));
     const forged = await fetch(base + "/api/demo", {
@@ -129,7 +154,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(forged.status,400);
     const capped = await (await demo()).text();
     assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
-    assert.equal(starts, 4);
+    assert.equal(starts, 5);
     const homepage = await (await fetch(base + "/")).text();
     assert.ok(homepage.includes('href="/#trials"') && homepage.includes('id="agent"'));
     assert.ok(homepage.includes('href="https://github.com/example"'));

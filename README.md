@@ -2,11 +2,25 @@
 
 Probation tests a candidate MCP server in a disposable sandbox before an agent adopts it. The agent brings a need and proposes probe calls, and a person reviews the resulting evidence and pins the tool surface.
 
-In the finished Web Fetch trial, Wellknown recorded 12 tools on the remote endpoint and the npm package listed seven. The call fetched `example.com`, while the sandbox logged connections to the npm registry and Pipeworx's gateway.
+Try it at [probation-mcp.vercel.app](https://probation-mcp.vercel.app/). In the saved Web Fetch trial, Wellknown recorded 12 tools on the remote endpoint and the npm package listed seven. The call requested `example.com` and the sandbox contacted the npm registry and Pipeworx's gateway. [Web Fetch evidence](https://probation-mcp.vercel.app/t/dbcb4019-97aa-44c0-8287-66ac8aea3ca6)
 
 ## Connect an agent
 
-Add `https://YOUR-DEPLOYMENT/mcp` as a Streamable HTTP MCP server. Use a bearer token for trials and rechecks. The person reviews the evidence page and submits an approval with the separate review token.
+Add `https://probation-mcp.vercel.app/mcp` as a Streamable HTTP MCP server. The following Node.js client uses the MCP SDK and the trial token issued by the service operator. Use a separate review token to approve an agent-started trial. For a trial started from Find, the browser that started it can decide and recheck it.
+
+```js
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const client = new Client({ name: "my-agent", version: "1.0.0" });
+const transport = new StreamableHTTPClientTransport(
+  new URL("https://probation-mcp.vercel.app/mcp"),
+  { requestInit: { headers: { Authorization: `Bearer ${process.env.TRIAL_TOKEN}` } } },
+);
+await client.connect(transport);
+console.log(await client.listTools());
+await client.close();
+```
 
 | Tool | Purpose |
 |---|---|
@@ -44,27 +58,20 @@ Open `http://127.0.0.1:3000/`. To use Sandcovery Free, configure its key with an
 | `SANDCOVERY_API_KEY`, `SANDCOVERY_API_BASE`, `SANDBOX_PROVIDER`, `SANDCOVERY_EGRESS` | Sandbox provider, its endpoint and egress mode. |
 | `BOXLITE_API_KEY`, `BOXLITE_API_BASE`, `BOXLITE_IMAGE`, `QEMU_ASSETS` | BoxLite Cloud settings or local guest assets. |
 | `WELLKNOWN_API_KEY` | Optional key for index reads. |
-| `TRIAL_TOKEN`, `REVIEW_TOKEN`, `TRIAL_OFFER_SECRET` | Agent and reviewer access, plus the signing secret for temporary browser offers. |
-| `BLOB_READ_WRITE_TOKEN`, `TRIAL_DATA_DIR` | Private Blob storage or a writable local file store. |
+| `TRIAL_TOKEN`, `REVIEW_TOKEN`, `TRIAL_OFFER_SECRET` | Agent and reviewer access, plus the signing secret for browser offers and per-trial review cookies. |
+| `BLOB_READ_WRITE_TOKEN`, `TRIAL_DATA_DIR` | Private Blob storage or a writable file store. On Vercel, use a path under `/tmp` for the file store. |
 | `PUBLIC_URL`, `LISTEN_HOST`, `PORT`, `GITHUB_URL`, `SAMPLE_TRIAL_ID` | Browser links, listener and finished sample. |
 | `PUBLIC_DEMO_PROBES`, `PUBLIC_DEMO_HOSTS`, `PUBLIC_DEMO_NEEDS`, `TRIAL_EXTRA_HOSTS` | Trusted preset calls, host rules and preferred indexed candidates. Other browser candidates get a listing trial. |
 | `PUBLIC_DEMO_HOURLY_CAP`, `PUBLIC_DEMO_CONCURRENCY` | Browser limits, with defaults of 12 starts per hour and three concurrent runs. |
 | `CRON_SECRET` | Protects the preset warming route. |
 | `RECEIPT_KEY_FILE`, `RECEIPT_PRIVATE_KEY`, `RECEIPT_REQUESTER_ID`, `SUBMIT_RECEIPTS` | Optional receipt signing and submission settings. |
 
-The built-in presets fetch `example.com` and request a one-day Seoul forecast. The browser signs an offer for a target returned by Find. Place only arguments suitable for public evidence in a trial.
+The built-in presets fetch `example.com` and request a one-day Seoul forecast. The service signs an offer for a target returned by Find. Place only arguments suitable for public evidence in a trial.
 
 ## Deploy to Vercel
 
-Use an existing project with **Other** as its framework, Node.js 24, Fluid Compute, and a private Blob store attached. Provide the Sandcovery key, access tokens, shared offer secret, Blob token and cron secret. Leave receipt submission off. Select a plan that supports ten-minute cron schedules.
+Use Node.js 24 or later, Fluid Compute, and a plan that supports ten-minute cron schedules. Provide the Sandcovery key, access tokens, shared offer secret, and cron secret. Attach a private Blob store for live evidence retention.
 
-The repository sets `fluid: true`, a **300-second** Node function duration and a ten-minute `/api/warm` cron. The browser streams progress and persists the evidence within the trial request. The worker broker can read or patch assigned project settings, manage their environment variables, and deploy the committed settings. The operator attaches the Blob store and selects the plan.
+The browser streams progress and saves evidence within the trial request. Without Blob, a Vercel deployment uses a temporary file store and the regional Runtime Cache for live sheet and decision reads. The cache is temporary. The three bundled runs and the Web Fetch recheck are read-only and available independently of live storage. [Vercel Runtime Cache](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)
 
-```sh
-node scripts/deploy-vercel.mjs PROJECT
-node scripts/deploy-vercel.mjs PROJECT --deploy
-```
-
-The first command checks and prints a manifest without making a request. The second checks the assigned project and submits the committed files through `competition-vercel`. It defaults to Preview. Add `--production` only after approval. The Blob adapter has passed a local HTTP stand-in test. Real deployment still needs a configured project.
-
-MIT. Guest runtimes are downloaded under their respective licenses.
+[MIT license](LICENSE). Guest runtimes are downloaded under their respective licenses.

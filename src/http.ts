@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -26,6 +26,26 @@ function reviewer(request: IncomingMessage, key: string | undefined) {
   const value = Buffer.from(auth.slice(6), "base64").toString("utf8");
   const separator = value.indexOf(":");
   return separator >= 0 && same(value.slice(separator + 1), key);
+}
+function trialReviewCookies(secret: string, secure: boolean) {
+  const name = "probation_review";
+  const maxAge = 24 * 60 * 60;
+  const signature = (id: string, expiry: string) => createHmac("sha256", secret)
+    .update("trial-review:" + id + ":" + expiry).digest("base64url");
+  return {
+    issue(id: string) {
+      const expiry = String(Math.floor(Date.now() / 1000) + maxAge);
+      const value = name + "=" + expiry + "." + signature(id, expiry);
+      return ["/t/", "/api/trials/"].map(prefix => value + "; Path=" + prefix + id +
+        "; HttpOnly; SameSite=Lax; Max-Age=" + maxAge + (secure ? "; Secure" : ""));
+    },
+    allows(request: IncomingMessage, id: string) {
+      const token = request.headers.cookie?.split(";").map(part => part.trim()).find(part => part.startsWith(name + "="));
+      const [expiry, digest, extra] = token?.slice(name.length + 1).split(".") ?? [];
+      return extra === undefined && /^[0-9]{10}$/.test(expiry ?? "") && Number(expiry) > Date.now() / 1000 &&
+        same(digest, signature(id, expiry));
+    },
+  };
 }
 function send(response: ServerResponse, status: number, body: string, type: string, referrerPolicy = "no-referrer") {
   response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store",
@@ -104,17 +124,32 @@ function stream(response: ServerResponse) {
 }
 export function handler(core: Core, settings: Settings) {
   const starts: number[] = [];
-  const offers = trialOffers(settings.offerSecret ?? randomBytes(32).toString("hex"));
+  const secret = settings.offerSecret ?? randomBytes(32).toString("hex");
+  const offers = trialOffers(secret);
+  const origin = new URL(settings.publicUrl);
+  const reviewCookies = trialReviewCookies(secret, origin.protocol === "https:");
+  async function claimDemo() {
+    if (settings.claimDemo) {
+      const claimed = await settings.claimDemo();
+      if (!claimed) throw new ServiceError(429, "Trial limit reached.");
+      return claimed;
+    }
+    const now = Date.now();
+    while (starts.length && starts[0] <= now - 3600000) starts.shift();
+    if (starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
+    starts.push(now);
+  }
   return async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", settings.publicUrl);
       const path = url.pathname;
       const get = request.method === "GET";
       const post = request.method === "POST";
-      if (post && request.headers.origin && request.headers.origin !== new URL(settings.publicUrl).origin) {
+      if (post && request.headers.origin && request.headers.origin !== origin.origin) {
         throw new ServiceError(403, "This origin cannot submit requests.");
       }
       const trialAllowed = bearer(request, settings.trialKey) || reviewer(request, settings.trialKey);
+      const reviewerAllowed = reviewer(request, settings.reviewKey);
       if (path === "/mcp") return await mcp(core, request, response, trialAllowed);
       if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId, settings.github));
       if (get && path === "/styles.css") return send(response, 200, await stylesheet(), "text/css; charset=utf-8");
@@ -152,24 +187,20 @@ export function handler(core: Core, settings: Settings) {
         const input = { candidateId: offer.candidateId, need: offer.need, target: offer.target };
         const calls = settings.publicProbes?.[input.candidateId] ?? [];
         const extraHosts = calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
-        const sendUpdate = stream(response);
-        const now = Date.now();
-        while (starts.length && starts[0] <= now - 3600000) starts.shift();
+        let sendUpdate: ReturnType<typeof stream> | undefined;
         let release: (() => Promise<void>) | undefined;
         try {
-          if (settings.claimDemo) {
-            const claimed = await settings.claimDemo();
-            if (!claimed) throw new ServiceError(429, "Trial limit reached.");
-            release = claimed;
-          }
-          if (!settings.claimDemo && starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
-          const { execution } = core.begin(trialInput.parse({ ...input, calls, extraHosts }), false,
-            pending => sendUpdate({ html: sheetFragment(pending) }), calls.length > 0, offer);
-          if (!settings.claimDemo) starts.push(now);
+          release = await claimDemo();
+          const { pending, execution } = core.begin(trialInput.parse({ ...input, calls, extraHosts }), false,
+            progress => sendUpdate?.({ html: sheetFragment(progress) }), calls.length > 0, offer);
+          const visitor = !trialAllowed && !reviewerAllowed;
+          if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
+          sendUpdate = stream(response);
+          sendUpdate({ html: sheetFragment(pending) });
           const sheet = await execution;
-          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }), url: "/t/" + sheet.id });
+          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, visitor || reviewerAllowed), url: "/t/" + sheet.id });
         } catch (error) {
-          sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
+          (sendUpdate ?? stream(response))({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
         } finally {
           await release?.().catch(() => console.error("Could not release trial slot."));
         }
@@ -179,18 +210,44 @@ export function handler(core: Core, settings: Settings) {
       if (match) {
         const id = sheetId.parse(match[1]);
         const action = match[2];
+        const visitorAllowed = reviewCookies.allows(request, id);
+        const canReview = (reviewerAllowed || visitorAllowed) && !core.archived(id);
         if (get && action === "/decision") return json(response, 200, await core.decision(id));
+        if (get && action === "/recheck") {
+          const result = await core.getRecheck(id);
+          if (!result) throw new ServiceError(404, "Recheck not found.");
+          return json(response, 200, result);
+        }
         if (post && action === "/decision") {
-          if (!reviewer(request, settings.reviewKey)) {
+          if (!reviewerAllowed && !visitorAllowed) {
             if (settings.reviewKey && path.startsWith("/t/")) response.setHeader("WWW-Authenticate", 'Basic realm="Trial review"');
             throw new ServiceError(401, "A review token is required.");
           }
           const input = reviewInput.parse(await body(request));
           const value = await core.review(id, input.decision, input.note);
-          return path.startsWith("/t/") ? redirect(response, "/t/" + id) : json(response, 200, value);
+          return path.startsWith("/t/") || request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")
+            ? redirect(response, "/t/" + id) : json(response, 200, value);
         }
         if (post && action === "/recheck") {
-          if (!trialAllowed) throw new ServiceError(401, "A trial token is required.");
+          if (url.searchParams.get("stream") === "1") {
+            if (!canReview) throw new ServiceError(401, "A review token is required.");
+            const sheet = await core.get(id);
+            if (sheet?.state !== "finished" || sheet.decision?.decision !== "approve") {
+              throw new ServiceError(404, "Pinned approval not found.");
+            }
+            const sendUpdate = stream(response);
+            let release: (() => Promise<void>) | undefined;
+            try {
+              if (visitorAllowed && !reviewerAllowed && !trialAllowed) release = await claimDemo();
+              const recheck = await core.recheck(id, pending => sendUpdate({ html: sheetFragment(pending) }));
+              sendUpdate({ html: sheetFragment(sheet, canReview), recheck });
+            } catch (error) {
+              sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) : sheetFragment(sheet, canReview),
+                error: message(error).message });
+            } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+            return response.end();
+          }
+          if (!trialAllowed && !reviewerAllowed) throw new ServiceError(401, "A trial token is required.");
           return json(response, 200, await core.recheck(id));
         }
         if (get && (!action || action === ".json")) {
@@ -198,7 +255,7 @@ export function handler(core: Core, settings: Settings) {
           if (!sheet) throw new ServiceError(404, "Trial not found.");
           if (path.startsWith("/api/") || action === ".json") return json(response, 200, sheet);
           if (sheet.state === "running") response.setHeader("Refresh", "2");
-          return page(response, await renderSheet(sheet, settings.github));
+          return page(response, await renderSheet(sheet, settings.github, canReview));
         }
       }
       throw new ServiceError(404, "Page not found.");

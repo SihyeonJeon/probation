@@ -79,7 +79,9 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
     sample.surface?.untrustedData.tools.length === 7 && sample.network.items?.some(item => item.host === "gateway.pipeworx.io");
   const sampleNote = hasSampleNumbers
     ? '<p class="note">A trial takes about a minute. The finished one shows a package whose index record lists 12 tools while the package itself offers 7, and which sent the page request to its publisher’s gateway.</p>' : "";
-  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, rows: rows.join(""), github: gitHub(github) });
+  const trials = rows.length ? '<h2 id="trials">Recent trials</h2>' +
+    table(["Candidate", "Need", "Finding", "Decision", "Run time"], rows.join(""), "Run time") : "";
+  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, trials, github: gitHub(github) });
 }
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
@@ -126,6 +128,7 @@ const stageNames: Record<string,string> = {
   tools_list: "tools/list", probe: "Probe calls", cleanup: "Sandbox cleanup", index: "Index lookup", sandbox_start: "Sandbox start",
   runtime_bootstrap: "Guest runtime", sandbox_upload: "Stage inputs", sandbox_exec: "Run the probe",
   sandbox_network: "Configure guest network", destroyed: "Sandbox destroyed", sandbox: "Sandbox",
+  endpoint_reached: "endpoint reached", runtime_ready: "guest runtime ready",
 };
 const failureText: Record<string,string> = {
   authentication_required: "Authentication required", deadline: "Deadline reached", no_guest_report: "Guest report unavailable",
@@ -168,14 +171,17 @@ function running(sheet: Extract<DisplaySheet,{state:"running"}>) {
     '<p class="note">This takes about a minute. The page updates as each step finishes.</p>' +
     heading("Timeline") + '<ul class="stages">' + rows.join("") + "</ul>";
 }
-function decision(sheet: Extract<DisplaySheet,{state:"finished"}>) {
+function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, canReview: boolean) {
   const value: Decision | null = sheet.decision;
   if (value) {
     return '<p class="decided">' + (value.decision === "approve" ? "Approved" : "Rejected") +
       " through the review page on " + utc(value.at) + "." + (value.hash ? " Pinned surface " + hashShort(value.hash) + "." : "") +
-      "</p>" + (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "");
+      "</p>" + (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "") +
+      (canReview && value.decision === "approve" ? '<form data-recheck method="post" action="/api/trials/' + attr(sheet.id) +
+        '/recheck?stream=1"><button class="plain" type="submit">Recheck now</button></form>' : "");
   }
-  return '<form class="decision" method="post" action="/t/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
+  if (!canReview) return '<p class="s">The person who started this trial decides it.</p>';
+  return '<form class="decision" method="post" action="/api/trials/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
     (sheet.surface && !sheet.failure && sheet.cleanup === "destroyed" ?
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
     '<button class="plain" type="submit" name="decision" value="reject">Reject</button></div></form>';
@@ -191,10 +197,10 @@ export function capFragment(sampleId?: string) {
   return '<h1 class="sheet">Trial</h1><p>The trial limit has been reached.' +
     (sampleId ? ' <a href="/t/' + attr(sampleId) + '">Open the finished trial</a>.' : "") + "</p>";
 }
-export async function renderSheet(sheet: DisplaySheet, github?: string) {
-  return template("sheet", { github: gitHub(github), content: sheetFragment(sheet) });
+export async function renderSheet(sheet: DisplaySheet, github?: string, canReview = false) {
+  return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, canReview) });
 }
-export function sheetFragment(sheet: DisplaySheet) {
+export function sheetFragment(sheet: DisplaySheet, canReview = false) {
   if (sheet.state === "running") return running(sheet);
   const observed = sheet.index.observation;
   const indexed = observed?.untrustedData.tools ?? [];
@@ -207,7 +213,7 @@ export function sheetFragment(sheet: DisplaySheet) {
     const diff = sheet.difference;
     if (diff.indexedOnly.length || diff.trialOnly.length || diff.changed.length) {
       finding("Differs from the index.", "The index observed " + indexed.length + " tools. The sandbox offered " + actual.length + ".", "differs");
-    } else finding("Agrees with the index.", "Both observations list " + indexed.length + " tools.");
+    } else finding("Agrees with the index.", "Both observations list " + indexed.length + (indexed.length === 1 ? " tool." : " tools."));
   }
   const fetch = sheet.calls.items.find(item => item.tool === "fetch_url" && item.status === "ok");
   const call = sheet.calls.items.find(item => {
@@ -286,7 +292,7 @@ export function sheetFragment(sheet: DisplaySheet) {
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
-    heading("Decision", "Approving pins this tool surface. A later recheck reports any change to it.") + decision(sheet) +
+    heading("Decision", "Approving pins this tool surface. A later recheck reports any change to it.") + decision(sheet, canReview) +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +

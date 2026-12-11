@@ -29,11 +29,14 @@ if (discovery) {
 }
 
 const trial = document.querySelector("#browser-trial");
-if (trial) {
-  const timer = setInterval(() => {
-    const elapsed = trial.querySelector("[data-started]");
+function stageClock(container) {
+  return setInterval(() => {
+    const elapsed = container.querySelector("[data-started]");
     if (elapsed) elapsed.textContent = ((Date.now() - Number(elapsed.dataset.started)) / 1000).toFixed(1) + " s";
   }, 250);
+}
+if (trial) {
+  const timer = stageClock(trial);
   fetch("/api/demo", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ offer: trial.dataset.offer }),
@@ -43,3 +46,23 @@ if (trial) {
   })).catch(() => { trial.textContent = "The trial could not be completed."; })
     .finally(() => clearInterval(timer));
 }
+
+const sheet = document.querySelector("#sheet-content");
+sheet?.addEventListener("submit", async event => {
+  const form = event.target;
+  if (!form.matches("form[data-recheck]")) return;
+  event.preventDefault();
+  const button = form.querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
+  const timer = stageClock(sheet);
+  try {
+    const response = await fetch(form.action, { method: "POST" });
+    await consume(response, frame => { sheet.innerHTML = frame.html; });
+  } catch {
+    location.reload();
+  } finally {
+    clearInterval(timer);
+    button.disabled = false;
+  }
+});
