@@ -1,7 +1,19 @@
 {
   "compilerOptions": {
-    "target": "ES2024", "module": "nodenext", "strict": true, "types": ["node"],
-    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "noEmit": true
+    "target": "ES2024",
+    "module": "nodenext",
+    "strict": true,
+    "types": [
+      "node"
+    ],
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": true
   },
-  "include": ["src", "test", "api"]
+  "include": [
+    "src",
+    "test",
+    "api"
+  ]
 }
