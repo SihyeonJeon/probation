@@ -29,16 +29,20 @@ export class Core {
   private readonly options: Options;
   private readonly running = new Map<string, Pending>();
   constructor(options: Options) { this.options = options; }
+  archived(id: string) { return this.options.store.archived?.(id) ?? false; }
   find(need: string, limit: number, update?: (data: FindResult) => void) { return this.options.index.find(need, limit, update); }
   async list() {
-    const sheets = (await this.options.store.recent<Sheet>(250)).sort((a,b) => b.startedAt.localeCompare(a.startedAt));
+    const sheets = (await this.options.store.recent<Sheet>(250)).sort((a,b) =>
+      Number(this.archived(a.id)) - Number(this.archived(b.id)) || b.startedAt.localeCompare(a.startedAt));
     const declared = new Map<string, Sheet["candidate"]["untrustedData"]>();
     for (const sheet of sheets) {
       if (sheet.candidate.untrustedData.name && !declared.has(sheet.candidateId)) {
         declared.set(sheet.candidateId, sheet.candidate.untrustedData);
       }
     }
-    return sheets.filter(sheet => sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0).slice(0,8).map(sheet =>
+    const visible = sheets.filter(sheet => sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0);
+    const recorded = visible.filter(sheet => this.archived(sheet.id));
+    return [...visible.filter(sheet => !this.archived(sheet.id)).slice(0, 8 - recorded.length), ...recorded].map(sheet =>
       sheet.candidate.untrustedData.name || !declared.has(sheet.candidateId) ? sheet : {
         ...sheet, candidate: { untrustedData: declared.get(sheet.candidateId)! },
       });
@@ -55,6 +59,7 @@ export class Core {
     return { id, decision: await this.options.store.get<Decision>("decision", id) };
   }
   async review(id: string, decision: Decision["decision"], note: string) {
+    if (this.archived(id)) throw new ServiceError(409, "This recorded trial is read-only.");
     const sheet = await this.options.store.get<Sheet>("sheet", id);
     if (!sheet) throw new ServiceError(404, "Finished trial not found.");
     if (decision === "approve" && (!sheet.surface || sheet.failure || sheet.cleanup !== "destroyed")) {
@@ -65,22 +70,28 @@ export class Core {
     if (!await this.options.store.put("decision", id, value)) throw new ServiceError(409, "This trial already has a decision.");
     return value;
   }
-  async recheck(id: string) {
+  async getRecheck(id: string) {
+    return this.options.store.get<Awaited<ReturnType<Core["recheck"]>>>("recheck", id);
+  }
+  async recheck(id: string, update?: (pending: Pending) => void) {
     const pinned = await this.options.store.get<Sheet>("sheet", id);
     const decision = await this.options.store.get<Decision>("decision", id);
     if (!pinned?.target || decision?.decision !== "approve" || !decision.hash) {
       throw new ServiceError(404, "Pinned approval not found.");
     }
-    const trial = await this.run({
+    const { execution } = this.begin({
       candidateId: pinned.candidateId, target: pinned.target, need: pinned.need,
       extraHosts: pinned.extraHosts, calls: [],
-    }, true);
-    return {
+    }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }));
+    const trial = await execution;
+    const result = {
       trial, approvedHash: decision.hash,
-      state: trial.surface ? (trial.surface.hash === decision.hash ? "matches" : "changed") : "unavailable",
+      state: trial.surface ? (trial.surface.hash === decision.hash ? "matches" as const : "changed" as const) : "unavailable" as const,
       indexChangesSinceApproval: trial.index.changeEvents?.filter(item => typeof item.at === "string" && item.at > decision.at) ?? null,
       historyLimit: "Wellknown returns at most the 500 most recent surface-change events.",
     };
+    if (!this.archived(id)) await this.options.store.put("recheck", id, result);
+    return result;
   }
   run(input: TrialInput, fresh?: boolean, background?: false): Promise<Sheet>;
   run(input: TrialInput, fresh: boolean, background: true): Promise<Pending>;

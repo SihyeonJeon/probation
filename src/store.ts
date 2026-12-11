@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sheetId } from "./model.ts";
 
-export type Kind = "sheet" | "decision";
+export type Kind = "sheet" | "decision" | "recheck";
 export interface EvidenceStore {
+  archived?(id: string): boolean;
   get<T>(kind: Kind, id: string): Promise<T | null>;
   put(kind: Kind, id: string, value: unknown): Promise<boolean>;
   recent<T>(limit?: number): Promise<NonNullable<T>[]>;
@@ -19,7 +20,7 @@ export function findFile(key: string) {
 export class FileStore implements EvidenceStore {
   private readonly root: string;
   constructor(root: string) { this.root = root; }
-  async put(kind: "sheet" | "decision", key: string, value: unknown) {
+  async put(kind: Kind, key: string, value: unknown) {
     const path = this.path(kind, key);
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const temp = join(this.root, randomUUID() + ".tmp");
@@ -34,7 +35,7 @@ export class FileStore implements EvidenceStore {
       await unlink(temp).catch(() => {});
     }
   }
-  async get<T>(kind: "sheet" | "decision", key: string): Promise<T | null> {
+  async get<T>(kind: Kind, key: string): Promise<T | null> {
     try {
       return JSON.parse(await readFile(this.path(kind, key), "utf8")) as T;
     } catch (error) {

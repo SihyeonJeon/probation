@@ -12,7 +12,7 @@ if (!name || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(name) ||
 }
 const git = (args, encoding) => execFileSync("git", args, { cwd, encoding, maxBuffer: 8 * 1024 * 1024 });
 const commit = git(["rev-parse", "HEAD"], "utf8").trim();
-const required = new Set(["package.json", "package-lock.json", "tsconfig.json", "vercel.json", "README.md", "LICENSE"]);
+const required = new Set(["package.json", "package-lock.json", "tsconfig.json", "vercel.json", "README.md", "LICENSE", "records/evidence.json"]);
 const runtime = /^(?:api|src|guest|views)\/[a-zA-Z0-9_./-]+\.(?:ts|js|py|html|css|sh)$/;
 const listing = git(["ls-tree", "-rz", "--full-tree", commit], "utf8").split("\0").filter(Boolean);
 const files = [];

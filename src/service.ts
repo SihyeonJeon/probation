@@ -8,6 +8,8 @@ import { host, id } from "./model.ts";
 import { BoxLiteCloudSandbox, QemuSandbox, SandcoverySandbox } from "./sandbox.ts";
 import { FileStore } from "./store.ts";
 import { BlobStore } from "./blob-store.ts";
+import { RecordedStore } from "./recorded-store.ts";
+import { RuntimeStore } from "./runtime-store.ts";
 import { z } from "zod";
 import { trialInput } from "./model.ts";
 
@@ -81,7 +83,9 @@ export async function createService(env = process.env, serverless = false) {
   });
   const extraHosts = new Set((env.TRIAL_EXTRA_HOSTS ?? "").split(",").filter(Boolean).map(value => host.parse(value)));
   for (const candidate of Object.keys(publicProbes)) for (const hostname of publicHosts[candidate] ?? []) extraHosts.add(hostname);
-  const store = env.BLOB_READ_WRITE_TOKEN ? new BlobStore(env.BLOB_READ_WRITE_TOKEN) : new FileStore(storeDirectory);
+  const liveStore = env.BLOB_READ_WRITE_TOKEN ? new BlobStore(env.BLOB_READ_WRITE_TOKEN)
+    : serverless ? new RuntimeStore(storeDirectory) : new FileStore(storeDirectory);
+  const store = await RecordedStore.open(liveStore);
   const configuredNeeds = z.record(z.string(), z.array(id).max(6)).parse(env.PUBLIC_DEMO_NEEDS ? JSON.parse(env.PUBLIC_DEMO_NEEDS) : {
     [PRESET_NEEDS[0]]: [demoId], [PRESET_NEEDS[1]]: [weatherId],
   });
@@ -97,8 +101,8 @@ export async function createService(env = process.env, serverless = false) {
     maxRunning: concurrent });
   const github = new URL(env.GITHUB_URL ?? "https://github.com/SihyeonJeon/probation");
   if (github && (github.origin !== "https://github.com" || github.username || github.password)) throw new Error("Use a GitHub HTTPS URL.");
-  const serve = handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID, trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,
+  const serve = handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID ?? store.sampleId, trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,
     offerSecret: env.TRIAL_OFFER_SECRET ?? (serverless ? required("TRIAL_OFFER_SECRET") : undefined), publicProbes, publicHosts, github: github?.href, cronKey: env.CRON_SECRET, warm,
-    hourlyCap, claimDemo: store instanceof BlobStore ? () => store.acquireDemo(hourlyCap, concurrent) : undefined });
+    hourlyCap, claimDemo: liveStore instanceof BlobStore ? () => liveStore.acquireDemo(hourlyCap, concurrent) : undefined });
   return { serve, port, listen, publicUrl, warm };
 }

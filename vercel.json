@@ -11,7 +11,7 @@
   ],
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{guest,views}/**",
+      "includeFiles": "{guest,views,records}/**",
       "maxDuration": 300
     }
   },
