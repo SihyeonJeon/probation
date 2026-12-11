@@ -1,9 +1,22 @@
-import { mkdir, readFile, writeFile, link, unlink, readdir, stat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, link, unlink, readdir, stat, rename } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sheetId } from "./model.ts";
 
-export class FileStore {
+export type Kind = "sheet" | "decision";
+export interface EvidenceStore {
+  get<T>(kind: Kind, id: string): Promise<T | null>;
+  put(kind: Kind, id: string, value: unknown): Promise<boolean>;
+  recent<T>(limit?: number): Promise<NonNullable<T>[]>;
+  loadFind<T>(key: string): Promise<T | null>;
+  saveFind(key: string, value: unknown): Promise<void>;
+}
+export function findFile(key: string) {
+  if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("Invalid discovery key.");
+  return "find-" + key + ".json";
+}
+
+export class FileStore implements EvidenceStore {
   private readonly root: string;
   constructor(root: string) { this.root = root; }
   async put(kind: "sheet" | "decision", key: string, value: unknown) {
@@ -28,6 +41,18 @@ export class FileStore {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+  }
+  async loadFind<T>(key: string) {
+    try { return JSON.parse(await readFile(join(this.root, findFile(key)), "utf8")) as T; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  }
+  async saveFind(key: string, value: unknown) {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const temp = join(this.root, randomUUID() + ".tmp");
+    try {
+      await writeFile(temp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+      await rename(temp, join(this.root, findFile(key)));
+    } finally { await unlink(temp).catch(() => {}); }
   }
   async recent<T>(limit = 6) {
     const files = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
