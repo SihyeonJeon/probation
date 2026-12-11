@@ -1,0 +1,326 @@
+"""Run inside a disposable sandbox with no service credentials."""
+import http.client
+import json
+import os
+import pathlib
+import select
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import ipaddress
+
+LIMIT = 512 * 1024
+FIELDS = ("description", "inputSchema", "outputSchema", "title", "annotations")
+SHARED = {"timingsMs": {}, "calls": [], "destinations": []}
+
+
+class Failure(Exception):
+    def __init__(self, code, status=None):
+        self.code = code
+        self.status = status
+
+
+def ms(start):
+    return round((time.monotonic() - start) * 1000)
+
+
+def emit(name, value):
+    print(name + " " + json.dumps(value, ensure_ascii=True, allow_nan=False), flush=True)
+
+
+class Proxy(socketserver.StreamRequestHandler):
+    def handle(self):
+        stream = None
+        try:
+            line = self.rfile.readline(2048).decode("ascii").strip().split()
+            if len(line) != 3 or line[0] != "CONNECT":
+                return
+            hostname, port = line[1].lower().rsplit(":", 1)
+            if port != "443" or hostname not in self.server.allowed:
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            for _ in range(30):
+                if self.rfile.readline(4096) in (b"\r\n", b"\n", b""):
+                    break
+            addresses = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+            if not addresses or any(not ipaddress.ip_address(entry[4][0]).is_global for entry in addresses):
+                return
+            stream = socket.create_connection((addresses[0][4][0], 443), timeout=8)
+            SHARED["destinations"].append(hostname)
+            self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            self.wfile.flush()
+            while True:
+                ready, _, _ = select.select([self.connection, stream], [], [], 10)
+                if not ready:
+                    return
+                for source in ready:
+                    data = source.recv(65536)
+                    if not data:
+                        return
+                    destination = stream if source is self.connection else self.connection
+                    destination.sendall(data)
+        except (OSError, ValueError):
+            return
+        finally:
+            if stream:
+                stream.close()
+
+
+def configure_proxy(allowed, env):
+    proxy = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Proxy)
+    proxy.daemon_threads = True
+    proxy.allowed = set(allowed)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    endpoint = "http://127.0.0.1:" + str(proxy.server_address[1])
+    env.update(HTTPS_PROXY=endpoint, HTTP_PROXY=endpoint, NODE_USE_ENV_PROXY="1")
+    return proxy.server_address[1]
+
+
+class Remote:
+    def __init__(self, url, proxy):
+        self.url = urllib.parse.urlsplit(url)
+        self.proxy = proxy
+        self.session = None
+        self.protocol = None
+
+    def call(self, body):
+        context = ssl.create_default_context()
+        if self.proxy:
+            client = http.client.HTTPSConnection("127.0.0.1", self.proxy, timeout=8, context=context)
+            client.set_tunnel(self.url.hostname, 443)
+        else:
+            client = http.client.HTTPSConnection(self.url.hostname, 443, timeout=8, context=context)
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        if self.protocol:
+            headers["MCP-Protocol-Version"] = self.protocol
+        path = self.url.path or "/"
+        if self.url.query:
+            path += "?" + self.url.query
+        try:
+            client.request("POST", path, json.dumps(body), headers)
+            response = client.getresponse()
+            if not 200 <= response.status < 300:
+                raise Failure("authentication_required" if response.status in (401, 403) else "http_error", response.status)
+            session = response.getheader("Mcp-Session-Id")
+            if session and len(session) <= 200 and all(32 < ord(c) < 127 for c in session):
+                self.session = session
+            if "id" not in body:
+                return None
+            if response.getheader("Content-Type", "").startswith("text/event-stream"):
+                event = []
+                remaining = LIMIT
+                while remaining > 0:
+                    line = response.readline(remaining + 1)
+                    if not line:
+                        break
+                    remaining -= len(line)
+                    if line.startswith(b"data:"):
+                        event.append(line[5:].lstrip())
+                    elif not line.strip() and event:
+                        candidate = json.loads(b"".join(event))
+                        if isinstance(candidate, dict) and candidate.get("id") == body["id"]:
+                            return candidate
+                        event.clear()
+                raise Failure("invalid_response")
+            raw = response.read(LIMIT + 1)
+            if len(raw) > LIMIT:
+                raise Failure("response_limit")
+            return check(json.loads(raw), body["id"])
+        finally:
+            client.close()
+
+
+def check(message, expected):
+    if not isinstance(message, dict) or message.get("id") != expected:
+        raise Failure("invalid_response")
+    return message
+
+
+class Stdio:
+    def __init__(self, command, env, stderr):
+        self.child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=stderr, env=env, start_new_session=True, bufsize=0)
+        self.pending = bytearray()
+
+    def call(self, body):
+        self.child.stdin.write((json.dumps(body) + "\n").encode())
+        if "id" not in body:
+            return None
+        deadline = time.monotonic() + (24 if body["id"] == 1 else 8)
+        for _ in range(60):
+            while b"\n" not in self.pending:
+                wait = deadline - time.monotonic()
+                if wait <= 0 or not select.select([self.child.stdout], [], [], wait)[0]:
+                    raise Failure("deadline")
+                chunk = os.read(self.child.stdout.fileno(), 8192)
+                if not chunk:
+                    raise Failure("server_exited")
+                self.pending.extend(chunk)
+                if len(self.pending) > LIMIT:
+                    raise Failure("response_limit")
+            line, _, remaining = self.pending.partition(b"\n")
+            self.pending = bytearray(remaining)
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == body["id"]:
+                return message
+        raise Failure("message_limit")
+
+    def close(self):
+        try:
+            os.killpg(self.child.pid, 15)
+            self.child.wait(1)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.child.pid, 9)
+            self.child.wait()
+        except ProcessLookupError:
+            pass
+
+
+def present(reply):
+    if "error" in reply:
+        raise Failure("rpc_error")
+    if not isinstance(reply.get("result"), dict):
+        raise Failure("invalid_response")
+    return reply["result"]
+
+
+def inventory(path):
+    result = set()
+    for root, directories, files in os.walk(path):
+        directories[:] = [name for name in directories if name != "node_modules"]
+        for name in files:
+            result.add(str((pathlib.Path(root) / name).relative_to(path)))
+            if len(result) >= 300:
+                return result
+    return result
+
+
+def trial(config):
+    target = config["target"]
+    base = pathlib.Path.cwd()
+    home = base / "home"
+    work = base / "workspace"
+    home.mkdir()
+    work.mkdir()
+    os.chdir(work)
+    before = inventory(work)
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8",
+           "NPM_CONFIG_AUDIT": "false", "NPM_CONFIG_FUND": "false", "NPM_CONFIG_FETCH_RETRIES": "0",
+           "UV_PYTHON_DOWNLOADS": "never", "UV_DEFAULT_INDEX": "https://pypi.org/simple"}
+    result = SHARED
+    stage = "sandbox_ready"
+    client = None
+    log = (base / "stderr").open("w+b")
+    try:
+        proxy = configure_proxy(config["allowedHosts"], env) if config.get("proxy") else None
+        if target["kind"] == "remote":
+            client = Remote(target["url"], proxy)
+        else:
+            if target["kind"] == "npm":
+                spec = target["name"] + "@" + target["version"]
+                stage = "install"
+                emit("STAGE", stage)
+                started = time.monotonic()
+                install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", spec],
+                                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45)
+                result["timingsMs"]["install"] = ms(started)
+                if install.returncode:
+                    raise Failure("install_failed")
+                command = ["npx", "--offline", "--yes", spec]
+            else:
+                command = ["uvx", "--from", target["name"] + "==" + target["version"],
+                           target.get("executable", target["name"])]
+            stage = "start"
+            emit("STAGE", stage)
+            client = Stdio(command, env, log)
+        stage = "initialize"
+        emit("STAGE", stage)
+        started = time.monotonic()
+        initial = present(client.call({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                       "clientInfo": {"name": config["clientName"], "version": "0.1.0"}}}))
+        if isinstance(client, Remote):
+            protocol = initial.get("protocolVersion")
+            if protocol in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
+                client.protocol = protocol
+        init_key = "installAndInitialize" if target["kind"] == "pypi" else "initialize"
+        result["timingsMs"][init_key] = ms(started)
+        client.call({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        stage = "tools_list"
+        emit("STAGE", stage)
+        started = time.monotonic()
+        tools = []
+        cursor = None
+        for rpc_id in range(2, 7):
+            page = present(client.call({"jsonrpc": "2.0", "id": rpc_id, "method": "tools/list",
+                                        "params": {"cursor": cursor} if cursor else {}}))
+            page_tools = page.get("tools")
+            if not isinstance(page_tools, list) or any(not isinstance(t, dict) or not isinstance(t.get("name"), str) for t in page_tools):
+                raise Failure("invalid_surface")
+            tools.extend({key: item[key] for key in ("name", *FIELDS) if key in item} for item in page_tools)
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+            if not isinstance(cursor, str):
+                raise Failure("invalid_surface")
+        if cursor or len(tools) > 200 or len(json.dumps(tools)) > LIMIT or len({t["name"] for t in tools}) != len(tools):
+            raise Failure("surface_limit")
+        result["tools"] = tools
+        result["timingsMs"]["toolsList"] = ms(started)
+        stage = "probe"
+        if config["calls"]:
+            emit("STAGE", stage)
+            expected = config.get("expectedTools")
+            if not isinstance(expected, list) or comparable(tools) != comparable(expected):
+                raise Failure("surface_mismatch")
+            for number, call in enumerate(config["calls"], 10):
+                started = time.monotonic()
+                item = {"tool": call["tool"], "status": "tool_missing"}
+                if any(tool["name"] == call["tool"] for tool in tools):
+                    try:
+                        reply = client.call({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                                             "params": {"name": call["tool"], "arguments": call["arguments"]}})
+                        data = reply.get("error", reply.get("result"))
+                        item["status"] = "rpc_error" if "error" in reply else "tool_error" if (data or {}).get("isError") else "ok"
+                        if len(json.dumps(data)) <= 16384:
+                            item["untrustedData"] = data
+                        else:
+                            item["status"] += "_output_omitted"
+                    except (Failure, OSError, ValueError) as error:
+                        item["status"] = error.code if isinstance(error, Failure) else "call_failed"
+                item["ms"] = ms(started)
+                result["calls"].append(item)
+    except (Failure, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        code = error.code if isinstance(error, Failure) else "deadline" if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else "command_unavailable" if isinstance(error, FileNotFoundError) else "probe_failed"
+        result["failure"] = {"stage": stage, "code": code}
+        if isinstance(error, Failure) and error.status:
+            result["failure"]["status"] = error.status
+    finally:
+        if isinstance(client, Stdio):
+            client.close()
+        log.seek(0)
+        diagnostic = log.read(2048).decode("utf8", "replace")
+        if diagnostic:
+            result["diagnostic"] = diagnostic
+        log.close()
+        result["files"] = sorted(inventory(work) - before)[:100]
+        result["destinations"] = sorted(set(result["destinations"]))
+    return result
+
+
+def comparable(tools):
+    return {tool["name"]: [tool.get(key) for key in FIELDS] for tool in tools}
+
+
+if __name__ == "__main__":
+    emit("REPORT", trial(json.loads(pathlib.Path(sys.argv[1]).read_text())))
