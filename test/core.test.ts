@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Core } from "../src/core.ts";
+import { handler } from "../src/http.ts";
+import { IndexClient } from "../src/index-client.ts";
+import { difference, normalize, sha, trialInput } from "../src/model.ts";
+import type { Sandbox } from "../src/sandbox.ts";
+import { FileStore } from "../src/store.ts";
+
+const candidateId = "ag_example1234";
+const remote = "https://example.com/mcp";
+const target = { kind: "remote" as const, url: remote };
+const current = { name: "read", description: "read text", inputSchema: { type: "object" } };
+const older = { ...current, description: "read HTML" };
+const extra = { name: "lookup", inputSchema: { type: "object" } };
+const bad = "<script>document.title='unsafe'</script>";
+
+const hit = { id: candidateId, handle: "example", name: bad, primaryEndpointUrl: remote };
+const indexHttp: typeof fetch = async (input, options) => {
+  const path = new URL(String(input)).pathname;
+  if (path.endsWith("/resolve")) return Response.json({ candidates: [hit] });
+  if (path.endsWith("/tools")) return Response.json({ current: { tools: [older, extra], lastSeenAt: "2026-12-11T15:31:00.000Z" } });
+  if (path.endsWith("/history")) return Response.json({ events: [{ at: "2099-01-01T00:00:00.000Z" }] });
+  if (path.endsWith("/status")) return Response.json({ status: "live", endpoints: [{ url: remote }],
+    reliability: { okCount: 12, probes: 13 } });
+  if (path.endsWith("/receipts/verify")) {
+    const { body } = JSON.parse(String(options?.body));
+    assert.equal(options?.headers && "Authorization" in options.headers, false);
+    return Response.json({ hash: sha(body), requester: { verified: false } });
+  }
+  if (path.includes("/receipts")) assert.fail("Receipt storage is disabled.");
+  return Response.json({ handle: hit.handle, declared: { name: bad, endpoints: [{ url: remote }] } });
+};
+
+test("surface hash ignores tool and object key order; diff records changed fields", () => {
+  assert.equal(sha(normalize([current, extra])), sha(normalize([extra, current])));
+  assert.deepEqual(difference([older, extra], [current]), {
+    indexedOnly: ["lookup"], trialOnly: [], changed: [{ name: "read", fields: ["description"] }],
+  });
+});
+
+test("streams MCP through HTTP and shares a persistent sheet and human decision", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-core-test-"));
+  const store = new FileStore(dir);
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let starts = 0;
+  const sandbox: Sandbox = {
+    name: "Test sandbox",
+    async run(request, progress) {
+      starts++;
+      progress?.("sandbox_ready", 1);
+      return {
+        probe: { tools: [current], calls: request.calls.map(call => ({
+          tool: call.tool, status: "ok", ms: 3, untrustedData: { content: [{ text: bad }] },
+        })), timingsMs: { initialize: 2, toolsList: 3 }, files: [] },
+        ms: 4, cleanup: "destroyed", networkMethod: "Test data.", network: [{ host: "example.com", count: 1 }],
+      };
+    },
+  };
+  const index = new IndexClient({ http: indexHttp, key: "test-only-key" });
+  const core = new Core({ sandbox, store, publicUrl: "https://trial.example.com", index, extraHosts: new Set(), receiptKey: privateKey });
+  const server = createServer(handler(core, { publicUrl: "https://trial.example.com", trialKey: "runner", reviewKey: "reviewer" }));
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  const mcp = new Client({ name: "fixture-client", version: "0.1.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+    requestInit: { headers: { Authorization: "Bearer runner" } },
+  });
+  try {
+    await mcp.connect(transport);
+    assert.deepEqual((await mcp.listTools()).tools.map(item => item.name), ["find", "trial", "decision", "recheck", "evidence"]);
+    const response = await mcp.callTool({ name: "trial", arguments: { candidateId, target, need: "read text" } });
+    const initial = JSON.parse((response.content as { text: string }[])[0].text);
+    assert.equal(initial.difference.changed[0].name, "read");
+    assert.equal(verify(null, Buffer.from(initial.receipt.hash, "ascii"), publicKey,
+      Buffer.from(initial.receipt.signed.requesterSignature, "base64url")), true);
+    const probe = await core.run(trialInput.parse({ candidateId, target, expectedHash: initial.surface.hash, calls: [{ tool:"read", arguments: {} }] }));
+    assert.equal(probe.calls.items[0].status, "ok");
+    const path = base + "/t/" + probe.id;
+    const denied = await fetch(path + "/decision", { method: "POST", headers: { Authorization: "Bearer runner" }, body: "{}" });
+    assert.equal(denied.status, 401);
+    const post = () => fetch(base + "/api/trials/" + probe.id + "/decision", {
+      method: "POST", headers: { Authorization: "Bearer reviewer", "Content-Type":"application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.deepEqual((await Promise.all([post(), post()])).map(result => result.status).sort(), [200,409]);
+    const html = await (await fetch(path)).text();
+    assert.ok(html.includes("Approved by a person"));
+    assert.ok(html.includes("&lt;script&gt;"));
+    assert.ok(!html.includes("<script>"));
+    const find = await (await fetch(base + "/find?need=read+text")).text();
+    assert.ok(find.includes("12 of 13"));
+    const recheck = await core.recheck(probe.id);
+    assert.equal(recheck.state, "matches");
+    assert.equal(recheck.indexChangesSinceApproval?.length, 1);
+    assert.equal(starts, 3);
+  } finally {
+    await mcp.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("index deadlines distinguish a timeout from an empty search result", async () => {
+  const calls: string[] = [];
+  const http: typeof fetch = (input, options) => new Promise((_, reject) => {
+    calls.push(new URL(String(input)).pathname);
+    const timer = setTimeout(() => reject(new Error("Test deadline missed.")), 250);
+    options?.signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(options.signal?.reason);
+    }, { once: true });
+  });
+  const index = new IndexClient({ deadline: 15, http });
+  const response = await index.find("read a PDF", 4);
+  assert.equal(response.state, "index_timeout");
+  assert.deepEqual(calls, ["/api/v1/resolve", "/api/v1/search"]);
+  assert.deepEqual(response.candidates, []);
+});

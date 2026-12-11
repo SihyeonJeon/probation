@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
-import { createPrivateKey } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFile, mkdir, writeFile, link, unlink } from "node:fs/promises";
 import { Core } from "./core.ts";
 import { handler } from "./http.ts";
 import { IndexClient } from "./index-client.ts";
@@ -25,7 +26,25 @@ const sandbox = provider === "qemu" ? new QemuSandbox(env.QEMU_ASSETS ?? "/tmp/a
   : provider === "sandcovery" ? new SandcoverySandbox(required("SANDCOVERY_API_KEY"))
     : provider === "boxlite" ? new BoxLiteCloudSandbox(required("BOXLITE_API_KEY"), required("BOXLITE_IMAGE")) : null;
 if (!sandbox) throw new Error("Choose qemu, sandcovery or boxlite.");
-const receiptKey = env.RECEIPT_KEY_FILE ? createPrivateKey(await readFile(env.RECEIPT_KEY_FILE)) : undefined;
+const storeDirectory = env.TRIAL_DATA_DIR ?? ".data";
+async function localKey() {
+  const keyPath = join(storeDirectory, ".requester.pem");
+  try { return createPrivateKey(await readFile(keyPath)); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await mkdir(storeDirectory, { recursive: true, mode: 0o700 });
+  const pending = join(storeDirectory, "." + randomUUID() + ".pem");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  try {
+    await writeFile(pending, privateKey.export({ type: "pkcs8", format: "pem" }), { flag: "wx", mode: 0o600 });
+    await link(pending, keyPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally { await unlink(pending).catch(() => {}); }
+  return createPrivateKey(await readFile(keyPath));
+}
+const receiptKey = env.RECEIPT_KEY_FILE ? createPrivateKey(await readFile(env.RECEIPT_KEY_FILE))
+  : provider === "qemu" ? await localKey() : undefined;
 if (receiptKey && receiptKey.asymmetricKeyType !== "ed25519") throw new Error("Use an Ed25519 requester key.");
 const receiptRequester = env.RECEIPT_REQUESTER_ID ? id.parse(env.RECEIPT_REQUESTER_ID) : undefined;
 const submitReceipts = env.SUBMIT_RECEIPTS === "1";
@@ -33,7 +52,7 @@ if (submitReceipts && (!receiptKey || !receiptRequester || !env.WELLKNOWN_API_KE
   throw new Error("Receipt submission needs a requester record, requester key and Wellknown API key.");
 }
 const core = new Core({ index: new IndexClient({ key: env.WELLKNOWN_API_KEY }), sandbox,
-  store: new FileStore(env.TRIAL_DATA_DIR ?? ".data"), publicUrl, receiptKey, receiptRequester, submitReceipts,
+  store: new FileStore(storeDirectory), publicUrl, receiptKey, receiptRequester, submitReceipts,
   extraHosts: new Set((env.TRIAL_EXTRA_HOSTS ?? "").split(",").filter(Boolean).map(value => host.parse(value))) });
 const server = createServer(handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID,
   trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,

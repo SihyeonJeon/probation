@@ -4,10 +4,12 @@ type Json = Record<string, any>;
 type Response = { value?: Json; status?: number; reason?: "timeout" | "unavailable"; elapsedMs: number };
 export type Indexed = {
   record?: Json; status?: Json; observed?: { tools: Tool[]; endpointId?: string; lastSeenAt?: string } | null;
-  events?: Json[]; unavailable: string[];
+  events?: Json[]; unavailable: string[]; hit?: Json; requests: { path: string; ms: number; state: string }[];
 };
 
 export class IndexClient {
+  private readonly hits = new Map<string, Json>();
+  private readonly savedFinds = new Map<string, { at: string; data: FindResult }>();
   private readonly cache = new Map<string, { until: number; response: Response }>();
   private readonly inFlight = new Map<string, Promise<Response>>();
   private readonly base: string;
@@ -62,12 +64,24 @@ export class IndexClient {
     const results = await Promise.all(paths.map(path => this.request(path, undefined, { fresh })));
     const [record, status, surface, history] = results.map(result => result.status === 200 ? result.value : undefined);
     return {
-      record, status, observed: surface?.current === null ? null : Array.isArray(surface?.current?.tools) ? surface?.current : undefined,
+      record, status, hit: this.hits.get(candidateId), observed: surface?.current === null ? null : Array.isArray(surface?.current?.tools) ? surface?.current : undefined,
       events: Array.isArray(history?.events) ? history?.events : undefined,
       unavailable: paths.filter((_, index) => results[index].status !== 200),
+      requests: paths.map((path, index) => ({ path, ms: results[index].elapsedMs,
+        state: results[index].reason ?? String(results[index].status ?? "unavailable") })) ,
     };
   }
   async find(need: string, limit: number) {
+    const data = await this.discover(need, limit);
+    const key = JSON.stringify([need, limit]);
+    if (data.state === "ok") {
+      if (this.savedFinds.size >= 128) this.savedFinds.delete(this.savedFinds.keys().next().value!);
+      this.savedFinds.set(key, { at: data.answeredAt, data });
+      return data;
+    }
+    return { ...data, lastSaved: this.savedFinds.get(key) ?? null };
+  }
+  async discover(need: string, limit: number) {
     const resolved = await this.request("/resolve", { need, limit, protocols: ["mcp"], remoteOnly: false });
     const fallback = resolved.status === 200 && resolved.value?.candidates?.length ? undefined :
       await this.request("/search?" + new URLSearchParams({ q: need, limit: String(limit), protocol: "mcp", kind: "mcp_server" }));
@@ -76,15 +90,19 @@ export class IndexClient {
     if (selected.status !== 200) {
       const timedOut = selected.reason === "timeout" || resolved.reason === "timeout";
       return {
-        state: timedOut ? "index_timeout" : "index_error", timeMs,
+        state: timedOut ? "index_timeout" as const : "index_error" as const, timeMs,
         message: timedOut ? "The index did not answer in " + (timeMs / 1000).toFixed(1) + " s." : "The index returned an error.",
         candidates: [],
       };
     }
     const hits = fallback ? selected.value?.results : selected.value?.candidates;
     const rows = (Array.isArray(hits) ? hits : []).filter(hit => id.safeParse(hit?.id).success).slice(0, limit);
+    for (const row of rows) {
+      if (this.hits.size >= 256) this.hits.delete(this.hits.keys().next().value!);
+      this.hits.set(row.id, row);
+    }
     return {
-      state: "ok", method: fallback ? "search" : "resolve", timeMs, total: selected.value?.total ?? null,
+      state: "ok" as const, answeredAt: new Date().toISOString(), method: fallback ? "search" : "resolve", timeMs, total: selected.value?.total ?? null,
       candidates: await Promise.all(rows.map(async row => {
         const detail = await this.details(row.id);
         return {
@@ -100,13 +118,17 @@ export class IndexClient {
   }
 }
 
+type FindResult = Extract<Awaited<ReturnType<IndexClient["discover"]>>, {state: "ok"}>;
+
 function authBoundary(detail: Indexed) {
   const endpoints = detail.status?.endpoints;
   if (detail.observed === undefined || !Array.isArray(endpoints)) return null;
-  return detail.observed === null && endpoints.some(item => item?.auth?.authRequired === true);
+  if (detail.observed !== null) return false;
+  if (!endpoints.length || endpoints.some(item => typeof item?.auth?.authRequired !== "boolean")) return null;
+  return endpoints.every(item => item.auth.authRequired === true);
 }
 
-export function targets(detail: Indexed, hit?: Json): Target[] {
+export function targets(detail: Indexed, hit = detail.hit): Target[] {
   const result: Target[] = [];
   const candidates = [detail.record?.observed?.package, hit?.packageFacts].filter(Boolean);
   for (const candidate of candidates) {

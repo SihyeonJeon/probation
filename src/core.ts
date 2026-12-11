@@ -97,7 +97,7 @@ export class Core {
           return input.target.kind !== "remote" && candidate.name === input.target.name && candidate.version === input.target.version;
         })
       : candidates[0];
-    const target = selected ? input.target ?? selected : undefined;
+    const target = fresh && input.target ? input.target : selected ? input.target ?? selected : undefined;
     let expected: Tool[] | undefined;
     if (target && input.calls.length && input.expectedHash) {
       // The full surface comes from a previous saved run for this exact target, never from agent-supplied schemas.
@@ -134,7 +134,7 @@ export class Core {
       surface, difference: diff, cleanup: run.cleanup,
       failure: run.probe.failure ?? (run.cleanup === "failed" ? { stage: "cleanup", code: "destroy_failed" } : null),
       index: {
-        state: index.unavailable.length ? "incomplete" : "ok", unavailable: index.unavailable,
+        state: index.unavailable.length ? "incomplete" : "ok", unavailable: index.unavailable, requests: index.requests,
         observation: index.observed ? {
           endpointId: index.observed.endpointId, lastSeenAt: index.observed.lastSeenAt,
           untrustedData: { tools: index.observed.tools },

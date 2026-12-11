@@ -71,10 +71,10 @@ export async function renderHome(core: Core, host: string, sampleId?: string) {
 }
 
 export async function renderFind(need: string, data: Awaited<ReturnType<Core["find"]>>) {
-  if (data.state !== "ok") {
-    return template("find", { need: escape(need), facts: escape(data.message), rows: "" });
-  }
-  const rows = data.candidates.map(candidate => {
+  const saved = data.state !== "ok" ? data.lastSaved : null;
+  const display = data.state === "ok" ? data : saved?.data;
+  if (!display) return template("find", { need: escape(need), facts: escape(data.state === "ok" ? "" : data.message), rows: "" });
+  const rows = display.candidates.map(candidate => {
     const body = candidate.untrustedData;
     const publication = body.declared?.publisher?.name ?? body.declared?.publisherName;
     const type = candidate.targets[0]?.kind;
@@ -92,8 +92,9 @@ export async function renderFind(need: string, data: Awaited<ReturnType<Core["fi
       cell("Tool changes", changes === null ? "" : String(changes), changes ? "num differs" : "num") +
       "<td>" + (type ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</td></tr>";
   });
-  return template("find", { need: escape(need), facts: (typeof data.total === "number" ? data.total + " records in the index · " : "") +
-    "showing " + rows.length + " · index answered in " + seconds(data.timeMs), rows: rows.join("") });
+  return template("find", { need: escape(need), facts: data.state === "ok" ? (typeof display.total === "number" ? display.total + " records in the index · " : "") +
+    "showing " + rows.length + " · index answered in " + seconds(display.timeMs)
+    : escape(data.message) + (saved ? " Last saved answer on " + utc(saved.at) + "." : ""), rows: rows.join("") });
 }
 
 const stageNames: Record<string,string> = {
@@ -192,9 +193,14 @@ export async function renderSheet(sheet: DisplaySheet) {
   for (const [key, ms] of Object.entries(sheet.timeline.measurementsMs)) {
     const labels: Record<string,string> = { install:"Package installed", initialize:"Server answered initialize",
       installAndInitialize:"Package installed and server answered initialize", toolsList:"tools/list answered" };
-    if (labels[key]) timeline.push(stageRow(labels[key], ms));
+    const startStage = key === "install" ? "install" : key === "toolsList" ? "tools_list" : "initialize";
+    const start = sheet.timeline.stages.find(stage => stage.name === startStage)?.ms;
+    if (labels[key]) timeline.push(stageRow(labels[key], start === undefined ? undefined : start + ms));
   }
-  if (fetch) timeline.push(stageRow("fetch_url returned", fetch.ms));
+  if (fetch) {
+    const start = sheet.timeline.stages.find(stage => stage.name === "probe")?.ms;
+    if (start !== undefined) timeline.push(stageRow("fetch_url returned", start + fetch.ms));
+  }
   if (sheet.failure) timeline.push(stageRow((stageNames[sheet.failure.stage] ?? "Trial") + " · " +
     (failureText[sheet.failure.code] ?? "Evidence unavailable") + (sheet.failure.status ? " (HTTP " + sheet.failure.status + ")" : ""), undefined, "failed"));
   if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.sandboxMs));
