@@ -90,13 +90,19 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     const probe = await core.run(trialInput.parse({ candidateId, target, expectedHash: initial.surface.hash, calls: [{ tool:"read", arguments: {} }] }));
     assert.equal(probe.calls.items[0].status, "ok");
     const path = base + "/t/" + probe.id;
+    const reviewPage = await fetch(path);
+    assert.equal(reviewPage.headers.get("Referrer-Policy"), "same-origin");
+    await reviewPage.body?.cancel();
     const denied = await fetch(path + "/decision", { method: "POST", headers: { Authorization: "Bearer runner" }, body: "{}" });
     assert.equal(denied.status, 401);
-    const post = () => fetch(base + "/api/trials/" + probe.id + "/decision", {
-      method: "POST", headers: { Authorization: "Bearer reviewer", "Content-Type":"application/json" },
-      body: JSON.stringify({ decision: "approve" }),
+    const post = (origin: string) => fetch(path + "/decision", {
+      method: "POST", redirect: "manual",
+      headers: { Authorization: "Basic " + Buffer.from("review:reviewer").toString("base64"), Origin: origin },
+      body: new URLSearchParams({ decision: "approve" }),
     });
-    assert.deepEqual((await Promise.all([post(), post()])).map(result => result.status).sort(), [200,409]);
+    assert.equal((await post("null")).status, 403);
+    assert.deepEqual((await Promise.all([post("https://trial.example.com"), post("https://trial.example.com")]))
+      .map(result => result.status).sort(), [303,409]);
     const html = await (await fetch(path)).text();
     assert.ok(html.includes("Approved through the review page"));
     assert.ok(html.includes("&lt;script&gt;"));

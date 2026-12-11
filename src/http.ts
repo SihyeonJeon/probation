@@ -27,9 +27,9 @@ function reviewer(request: IncomingMessage, key: string | undefined) {
   const separator = value.indexOf(":");
   return separator >= 0 && same(value.slice(separator + 1), key);
 }
-function send(response: ServerResponse, status: number, body: string, type: string) {
+function send(response: ServerResponse, status: number, body: string, type: string, referrerPolicy = "no-referrer") {
   response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": referrerPolicy,
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
   response.end(body);
 }
@@ -37,7 +37,7 @@ function json(response: ServerResponse, status: number, data: unknown) {
   send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
 }
 function page(response: ServerResponse, body: string) {
-  send(response, 200, body, "text/html; charset=utf-8");
+  send(response, 200, body, "text/html; charset=utf-8", "same-origin");
 }
 function redirect(response: ServerResponse, location: string) {
   response.writeHead(303, { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
