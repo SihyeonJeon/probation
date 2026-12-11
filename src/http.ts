@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { Core, ServiceError } from "./core.ts";
 import { findInput, id as candidateId, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
-import { renderFind, renderHome, renderSheet, stylesheet } from "./ui.ts";
+import { browserScript, capFragment, findFragment, renderFind, renderHome, renderSheet, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
 const now = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -29,7 +29,7 @@ function reviewer(request: IncomingMessage, key: string | undefined) {
 function send(response: ServerResponse, status: number, body: string, type: string) {
   response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
   response.end(body);
 }
 function json(response: ServerResponse, status: number, data: unknown) {
@@ -85,9 +85,24 @@ async function mcp(core: Core, request: IncomingMessage, response: ServerRespons
   await server.connect(transport);
   await transport.handleRequest(request, response, request.method === "POST" ? await body(request) : undefined);
 }
-type Settings = { publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; publicTrials?: Set<string> };
+export type Settings = {
+  publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; publicTrials?: Set<string>;
+  publicProbes?: Record<string, z.infer<typeof trialInput>["calls"]>; publicHosts?: Record<string,string[]>; hourlyCap?: number;
+  claimDemo?: () => Promise<(() => Promise<void>) | null>; github?: string; cronKey?: string; warm?: () => Promise<unknown>;
+};
+function stream(response: ServerResponse) {
+  response.writeHead(200, {
+    "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform",
+    "X-Content-Type-Options": "nosniff", "X-Accel-Buffering": "no",
+  });
+  response.flushHeaders();
+  const heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, 5000);
+  response.once("close", () => clearInterval(heartbeat));
+  response.once("finish", () => clearInterval(heartbeat));
+  return (data: unknown) => { if (!response.destroyed && !response.writableEnded) response.write(JSON.stringify(data) + "\n"); };
+}
 export function handler(core: Core, settings: Settings) {
-  let demoRemaining = 6;
+  const starts: number[] = [];
   return async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", settings.publicUrl);
@@ -99,12 +114,23 @@ export function handler(core: Core, settings: Settings) {
       }
       const trialAllowed = bearer(request, settings.trialKey) || reviewer(request, settings.trialKey);
       if (path === "/mcp") return await mcp(core, request, response, trialAllowed);
-      if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId));
+      if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId, settings.github));
       if (get && path === "/styles.css") return send(response, 200, await stylesheet(), "text/css; charset=utf-8");
+      if (get && path === "/app.js") return send(response, 200, await browserScript(), "text/javascript; charset=utf-8");
+      if (get && path === "/api/warm") {
+        if (!settings.warm || !bearer(request, settings.cronKey)) throw new ServiceError(404, "Page not found.");
+        await settings.warm();
+        return json(response, 200, { state: "ok" });
+      }
       if (get && (path === "/find" || path === "/api/find")) {
         const input = findInput.parse({ need: url.searchParams.get("need"), limit: 6 });
-        const data = await core.find(input.need, input.limit);
-        return path === "/find" ? page(response, await renderFind(input.need, data)) : json(response, 200, data);
+        if (path === "/find") return page(response, await renderFind(input.need, settings.github));
+        if (url.searchParams.get("stream") !== "1") return json(response, 200, await core.find(input.need, input.limit));
+        const sendUpdate = stream(response);
+        const canTrial = (id: string) => trialAllowed || settings.publicTrials?.has(id) === true;
+        const finished = await core.find(input.need, input.limit, data => sendUpdate({ html: findFragment(input.need, data, canTrial) }));
+        sendUpdate({ html: findFragment(input.need, finished, canTrial) });
+        return response.end();
       }
       if (post && path === "/api/trials") {
         if (!trialAllowed) throw new ServiceError(401, "A trial token is required.");
@@ -112,14 +138,39 @@ export function handler(core: Core, settings: Settings) {
       }
       if (get && path === "/trial") {
         const id = candidateId.parse(url.searchParams.get("candidate"));
-        const open = settings.publicTrials?.has(id) && demoRemaining > 0;
-        if (!trialAllowed && !open) {
+        if (!trialAllowed && !settings.publicTrials?.has(id)) {
           if (settings.trialKey) response.setHeader("WWW-Authenticate", 'Basic realm="Trial access"');
           throw new ServiceError(401, "A trial token is required.");
         }
-        const pending = await core.run(trialInput.parse({ candidateId: id, need: url.searchParams.get("need") ?? undefined }), false, true);
-        if (!trialAllowed) demoRemaining--;
-        return redirect(response, "/t/" + pending.id);
+        return page(response, await renderTrialStart(id, url.searchParams.get("need") ?? undefined, settings.github));
+      }
+      if (post && path === "/api/demo") {
+        const input = trialInput.pick({ candidateId: true, need: true }).parse(await body(request));
+        if (!trialAllowed && !settings.publicTrials?.has(input.candidateId)) throw new ServiceError(401, "A trial token is required.");
+        const calls = !trialAllowed ? (settings.publicProbes?.[input.candidateId] ?? []) : [];
+        const extraHosts = !trialAllowed && calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
+        const sendUpdate = stream(response);
+        const now = Date.now();
+        while (starts.length && starts[0] <= now - 3600000) starts.shift();
+        let release: (() => Promise<void>) | undefined;
+        try {
+          if (!trialAllowed && settings.claimDemo) {
+            const claimed = await settings.claimDemo();
+            if (!claimed) throw new ServiceError(429, "Trial limit reached.");
+            release = claimed;
+          }
+          if (!trialAllowed && !settings.claimDemo && starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
+          const { execution } = core.begin(trialInput.parse({ ...input, calls, extraHosts }), false,
+            pending => sendUpdate({ html: sheetFragment(pending) }), !trialAllowed);
+          if (!trialAllowed && !settings.claimDemo) starts.push(now);
+          const sheet = await execution;
+          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }), url: "/t/" + sheet.id });
+        } catch (error) {
+          sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
+        } finally {
+          await release?.().catch(() => console.error("Could not release trial slot."));
+        }
+        return response.end();
       }
       const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck)?$/.exec(path);
       if (match) {
@@ -144,7 +195,7 @@ export function handler(core: Core, settings: Settings) {
           if (!sheet) throw new ServiceError(404, "Trial not found.");
           if (path.startsWith("/api/") || action === ".json") return json(response, 200, sheet);
           if (sheet.state === "running") response.setHeader("Refresh", "2");
-          return page(response, await renderSheet(sheet));
+          return page(response, await renderSheet(sheet, settings.github));
         }
       }
       throw new ServiceError(404, "Page not found.");

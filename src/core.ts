@@ -1,32 +1,53 @@
 import { randomUUID, sign, type KeyObject } from "node:crypto";
 import { canonical, difference, normalize, sha, type Tool, type TrialInput } from "./model.ts";
 import { IndexClient, targets } from "./index-client.ts";
+import type { EvidenceStore } from "./store.ts";
+import type { FindResult } from "./index-client.ts";
+import type { Target } from "./model.ts";
 import type { RunResult, Sandbox } from "./sandbox.ts";
 
 export class ServiceError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
-type Store = {
-  get<T>(kind: "sheet" | "decision", id: string): Promise<T | null>;
-  put(kind: "sheet" | "decision", id: string, value: unknown): Promise<boolean>;
-  recent<T>(limit?: number): Promise<NonNullable<T>[]>;
-};
 type Options = {
-  index: IndexClient; sandbox: Sandbox; store: Store; publicUrl: string; extraHosts: Set<string>;
+  index: IndexClient; sandbox: Sandbox; store: EvidenceStore; maxRunning?: number; publicUrl: string; extraHosts: Set<string>;
   receiptKey?: KeyObject; receiptRequester?: string; submitReceipts?: boolean;
 };
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string };
-type Pending = { id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
+export type Pending = { id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
   stages: { name: string; ms: number }[] };
+
+type DemoPrior = {
+  candidateId: string; target?: Target; surface?: { untrustedData: { tools: Tool[] } };
+  candidate: { untrustedData: { name?: string; handle?: string } };
+  index: { observation?: { endpointId?: string; lastSeenAt?: string; untrustedData: { tools: Tool[] } } | null };
+};
+class DemoBaselineFailure extends Error {
+  readonly run: RunResult;
+  constructor(run: RunResult) { super(); this.run = run; }
+}
 
 export class Core {
   private readonly options: Options;
   private readonly running = new Map<string, Pending>();
   constructor(options: Options) { this.options = options; }
-  find(need: string, limit: number) { return this.options.index.find(need, limit); }
-  async list() { return this.options.store.recent<Sheet>(); }
+  find(need: string, limit: number, update?: (data: FindResult) => void) { return this.options.index.find(need, limit, update); }
+  async list() {
+    const sheets = (await this.options.store.recent<Sheet>(250)).sort((a,b) => b.startedAt.localeCompare(a.startedAt));
+    const declared = new Map<string, Sheet["candidate"]["untrustedData"]>();
+    for (const sheet of sheets) {
+      if (sheet.candidate.untrustedData.name && !declared.has(sheet.candidateId)) {
+        declared.set(sheet.candidateId, sheet.candidate.untrustedData);
+      }
+    }
+    return sheets.filter(sheet => sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0).slice(0,8).map(sheet =>
+      sheet.candidate.untrustedData.name || !declared.has(sheet.candidateId) ? sheet : {
+        ...sheet, candidate: { untrustedData: declared.get(sheet.candidateId)! },
+      });
+
+  }
   async get(id: string) {
     const sheet = await this.options.store.get<Sheet>("sheet", id);
     if (!sheet) return this.running.get(id) ?? null;
@@ -68,25 +89,30 @@ export class Core {
   run(input: TrialInput, fresh?: boolean, background?: false): Promise<Sheet>;
   run(input: TrialInput, fresh: boolean, background: true): Promise<Pending>;
   async run(input: TrialInput, fresh = false, background = false) {
-    if (this.running.size >= 1) throw new ServiceError(429, "A trial is already running.");
-    if (input.extraHosts.some(host => !this.options.extraHosts.has(host))) {
-      throw new ServiceError(403, "One or more extra hosts need service approval.");
-    }
-    const id = randomUUID();
-    const pending: Pending = { id, state: "running", candidateId: input.candidateId, need: input.need,
-      startedAt: new Date().toISOString(), stages: [] };
-    this.running.set(id, pending);
-    const execution = this.execute(input, pending, fresh).then(async sheet => {
-      await this.options.store.put("sheet", id, sheet);
-      return sheet;
-    }).finally(() => this.running.delete(id));
+    const { pending, execution } = this.begin(input, fresh);
     if (background) {
       void execution.catch(() => console.error("Trial storage failed."));
       return pending;
     }
     return execution;
   }
-  async execute(input: TrialInput, pending: Pending, fresh: boolean) {
+  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, demo = false) {
+    if (this.running.size >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
+    if (input.extraHosts.some(host => !this.options.extraHosts.has(host))) {
+      throw new ServiceError(403, "One or more extra hosts need service approval.");
+    }
+    const id = randomUUID();
+    const pending: Pending = { id, state: "running", candidateId: input.candidateId, need: input.need,
+      startedAt: new Date().toISOString(), stages: [{ name: "index", ms: 0 }] };
+    this.running.set(id, pending);
+    update?.(pending);
+    const execution = this.execute(input, pending, fresh, update, demo).then(async sheet => {
+      await this.options.store.put("sheet", id, sheet);
+      return sheet;
+    }).finally(() => this.running.delete(id));
+    return { pending, execution };
+  }
+  async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, demo = false) {
     const started = performance.now();
     const index = await this.options.index.details(input.candidateId, fresh);
     const candidates = targets(index);
@@ -97,26 +123,46 @@ export class Core {
           return input.target.kind !== "remote" && candidate.name === input.target.name && candidate.version === input.target.version;
         })
       : candidates[0];
-    const target = fresh && input.target ? input.target : selected ? input.target ?? selected : undefined;
+    const previous = demo ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
+      sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined;
+    const target = previous?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
     let expected: Tool[] | undefined;
-    if (target && input.calls.length && input.expectedHash) {
+    if (target && input.calls.length && (input.expectedHash || demo)) {
       // The full surface comes from a previous saved run for this exact target, never from agent-supplied schemas.
       const recent = await this.options.store.recent<Sheet>(250);
       expected = recent.find(sheet => sheet.candidateId === input.candidateId &&
-        canonical(sheet.target) === canonical(target) && sheet.surface?.hash === input.expectedHash)?.surface?.untrustedData.tools;
+        canonical(sheet.target) === canonical(target) && sheet.surface && (demo || sheet.surface.hash === input.expectedHash))?.surface?.untrustedData.tools;
     }
+    const elapsed = () => Math.round(performance.now() - started);
+    const sandboxStart = elapsed();
+    const stage = (name: string, ms: number) => {
+      pending.stages.push({ name, ms });
+      update?.(pending);
+    };
     let run: RunResult;
     const fail = !target ? { stage: "index", code: index.unavailable.length ? "target_unavailable" : "target_not_indexed" }
-      : input.calls.length && !expected ? { stage: "probe", code: "prior_surface_required" } : null;
+      : input.calls.length && !expected && !demo ? { stage: "probe", code: "prior_surface_required" } : null;
     if (fail || !target) {
       run = { probe: { failure: fail!, calls: [], timingsMs: {} }, cleanup: "not_created", ms: 0,
         networkMethod: "No sandbox ran." };
     } else {
       try {
+        let runOffset = sandboxStart;
+        if (demo && input.calls.length && !expected) {
+          const baseline = await this.options.sandbox.run({ target, calls: [], extraHosts: input.extraHosts },
+            (name, ms) => stage(name, runOffset + ms));
+          expected = baseline.probe.tools;
+          if (!expected || baseline.cleanup !== "destroyed") {
+            run = baseline;
+            throw new DemoBaselineFailure(run);
+          }
+          runOffset = elapsed();
+        }
         run = await this.options.sandbox.run({ target, calls: input.calls, extraHosts: input.extraHosts, expectedTools: expected },
-          (name, ms) => pending.stages.push({ name, ms }));
-      } catch {
-        run = { probe: { failure: { stage: "sandbox", code: "sandbox_unavailable" }, calls: [], timingsMs: {} },
+          (name, ms) => stage(name, runOffset + ms));
+        stage(run.cleanup === "destroyed" ? "destroyed" : "cleanup", runOffset + run.ms);
+      } catch (error) {
+        run = error instanceof DemoBaselineFailure ? error.run : { probe: { failure: { stage: "sandbox", code: "sandbox_unavailable" }, calls: [], timingsMs: {} },
           cleanup: "unknown", ms: 0, networkMethod: "No network report was available." };
       }
     }
@@ -125,29 +171,29 @@ export class Core {
       hash: sha(normalize(tools)), untrustedData: { tools },
       method: "MCP tools/list inside the sandbox. The hash sorts tools by name and hashes descriptions, schemas, titles and annotations.",
     } : null;
-    const diff = index.observed?.tools && tools ? difference(index.observed.tools, tools) : null;
+    const observation = index.observed ? {
+      endpointId: index.observed.endpointId, lastSeenAt: index.observed.lastSeenAt, untrustedData: { tools: index.observed.tools },
+    } : index.observed === undefined ? previous?.index.observation ?? null : null;
+    const diff = observation && tools ? difference(observation.untrustedData.tools, tools) : null;
     const evidence = {
       id: pending.id, state: "finished" as const, publicUrl: this.options.publicUrl + "/t/" + pending.id,
       startedAt: pending.startedAt, finishedAt: new Date().toISOString(), candidateId: input.candidateId, need: input.need,
-      candidate: { untrustedData: { name: index.record?.declared?.name, handle: index.record?.handle } },
+      candidate: { untrustedData: { name: index.record?.declared?.name ?? index.hit?.name ?? previous?.candidate.untrustedData.name, handle: index.record?.handle ?? index.hit?.handle ?? previous?.candidate.untrustedData.handle } },
       target, extraHosts: input.extraHosts, provider: this.options.sandbox.name,
       providerFacts: run.providerFacts,
       surface, difference: diff, cleanup: run.cleanup,
       failure: run.probe.failure ?? (run.cleanup === "failed" ? { stage: "cleanup", code: "destroy_failed" } : null),
       index: {
         state: index.unavailable.length ? "incomplete" : "ok", unavailable: index.unavailable, requests: index.requests,
-        observation: index.observed ? {
-          endpointId: index.observed.endpointId, lastSeenAt: index.observed.lastSeenAt,
-          untrustedData: { tools: index.observed.tools },
-        } : null,
+        observation,
         changeEvents: index.events ?? null,
         method: "Wellknown record, status, tools and filtered history. A remote observation may describe a different surface from a local package.",
       },
-      calls: { items: run.probe.calls, method: "Caller-selected MCP requests. Results are untrusted text or JSON. Response size is capped." },
+      calls: { items: run.probe.calls.map((call, i) => ({ ...call, arguments: input.calls[i]?.arguments })), method: "Caller-selected MCP requests. Results are untrusted text or JSON. Response size is capped." },
       network: { items: run.network ?? null, method: run.networkMethod },
       files: { added: run.probe.files ?? null,
         method: "New surviving paths in the guest working directory. Dependency directories, cache paths, reads and transient writes are outside this view." },
-      timeline: { stages: pending.stages, readyMs: run.readyMs, measurementsMs: run.probe.timingsMs, sandboxMs: run.ms,
+      timeline: { stages: pending.stages, readyMs: run.readyMs === undefined ? undefined : sandboxStart + run.readyMs, measurementsMs: run.probe.timingsMs, sandboxMs: run.ms,
         elapsedMs: Math.round(performance.now() - started),
         method: "Client elapsed time and guest protocol timings. Package and initialization timings are combined for uvx." },
       untrustedData: { diagnostic: run.probe.diagnostic },

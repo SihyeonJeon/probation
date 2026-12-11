@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { SERVICE_NAME } from "./model.ts";
+import { SERVICE_NAME, destinations } from "./model.ts";
 import type { Core, Decision, Sheet } from "./core.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
@@ -24,11 +24,12 @@ async function template(path: string, values: Record<string,string>) {
   return (await load(path + ".html")).replace(/\{\{(\w+)\}\}/g, (_, key: string) => key === "name" ? name : values[key] ?? "");
 }
 export function stylesheet() { return load("styles.css"); }
+export function browserScript() { return load("app.js"); }
 const heading = (title: string, how?: string) => "<h2>" + title + "</h2>\n" + (how ? '<p class="how">' + escape(how) + "</p>\n" : "");
 const cell = (label: string, value: string, css?: string) =>
   '<td data-label="' + label + '"' + (css ? ' class="' + css + '"' : "") + ">" + value + "</td>";
-function table(labels: string[], body: string, numeric?: string) {
-  return '<table class="stack"><thead><tr>' + labels.map(label =>
+function table(labels: string[], body: string, numeric?: string, css = "") {
+  return '<table class="stack' + (css ? " " + css : "") + '"><thead><tr>'  + labels.map(label =>
     "<th" + (label === numeric ? ' class="num"' : "") + ">" + label + "</th>").join("") +
     "</tr></thead><tbody>" + body + "</tbody></table>";
 }
@@ -40,26 +41,35 @@ function recordLink(handle: unknown, fallback: string) {
   return "https://wellknown.network/agents/" + attr(typeof handle === "string" ? handle : fallback);
 }
 function sheetName(sheet: Sheet) {
-  return sheet.candidate.untrustedData.name ?? sheet.candidateId;
+  return sheet.candidate.untrustedData.name ?? "Candidate name unavailable";
 }
 function hashShort(hash: string) { return hash.slice(0, 4) + "…" + hash.slice(-2); }
 function summary(sheet: Sheet) {
+  if (sheet.failure) {
+    const f = sheet.failure;
+    const diagnostic = sheet.untrustedData?.diagnostic ?? "";
+    const text = f.code === "authentication_required" ? "Server answered " + (f.status ?? 401) + " at initialize." :
+      f.stage === "install" && /(?:E404|404 Not Found)/i.test(diagnostic) ? "Install failed: a dependency returned 404." :
+      f.stage === "index" ? "The index did not answer." : (failureText[f.code] ?? "The trial stopped during " + (stageNames[f.stage] ?? "sandbox execution")) + ".";
+    return { text, css: "differs" };
+  }
   const diff = sheet.difference;
-  if (diff && diff.indexedOnly.length) return { text: diff.indexedOnly.length + " indexed tools missing from the trial", css: "differs" };
-  if (diff && (diff.trialOnly.length || diff.changed.length)) return { text: "Tools differ from the index", css: "differs" };
-  if (diff) return { text: "Tools match the index", css: "agrees" };
-  return { text: "", css: undefined };
+  if (diff && diff.indexedOnly.length) return { text: diff.indexedOnly.length + " indexed tools were missing from the trial.", css: "differs" };
+  if (diff && (diff.trialOnly.length || diff.changed.length)) return { text: "Tools differ from the index.", css: "differs" };
+  if (diff) return { text: "Tools match the index.", css: "agrees" };
+  return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
-export async function renderHome(core: Core, host: string, sampleId?: string) {
+export async function renderHome(core: Core, host: string, sampleId?: string, github?: string) {
   const sample = sampleId ? await core.get(sampleId) : null;
   const recent = await core.list();
+  const names = new Map(recent.filter(sheet => sheet.candidate.untrustedData.name).map(sheet => [sheet.candidateId, sheetName(sheet)]));
   const rows = await Promise.all(recent.map(async sheet => {
     const decision = (await core.decision(sheet.id)).decision;
     const finding = summary(sheet);
-    return '<tr class="row-link">' + cell("Candidate", '<a href="/t/' + attr(sheet.id) + '">' + quote(sheetName(sheet)) +
+    return '<tr class="row-link">' + cell("Candidate", '<a href="/t/' + attr(sheet.id) + '">' + quote(names.get(sheet.candidateId) ?? sheetName(sheet)) +
       '</a><span class="sub">' + escape(status(sheet)) + (sheet.target && sheet.target.kind !== "remote" ? ", version " + quote(sheet.target.version) : "") + "</span>") +
       cell("Need", escape(sheet.need)) + cell("Finding", finding.text, finding.css) +
-      cell("Decision", decision ? (decision.decision === "approve" ? "Approved" : "Rejected") : "Waiting") +
+      cell("Decision", decision ? (decision.decision === "approve" ? "Approved" : "Rejected") : sheet.surface ? "Waiting" : "") +
       cell("Run time", seconds(sheet.timeline.sandboxMs), "num") + "</tr>";
   }));
   const finished = sample?.state === "finished" ? '<p class="finished"><a href="/t/' + attr(sample.id) + '">Open a finished trial</a></p>' : "";
@@ -67,13 +77,20 @@ export async function renderHome(core: Core, host: string, sampleId?: string) {
     sample.surface?.untrustedData.tools.length === 7 && sample.network.items?.some(item => item.host === "gateway.pipeworx.io");
   const sampleNote = hasSampleNumbers
     ? '<p class="note">A trial takes about a minute. The finished one shows a package whose index record lists 12 tools while the package itself offers 7, and which sent the page request to its publisher’s gateway.</p>' : "";
-  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, rows: rows.join("") });
+  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, rows: rows.join(""), github: gitHub(github) });
 }
 
-export async function renderFind(need: string, data: Awaited<ReturnType<Core["find"]>>) {
+function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
+
+export async function renderFind(need: string, github?: string) {
+  return template("find", { need: escape(need), github: gitHub(github),
+    discovery: '<p class="facts" data-wait>Waiting for the index. <span>0 s</span></p>' });
+}
+
+export function findFragment(need: string, data: Awaited<ReturnType<Core["find"]>>, canTrial: (id: string) => boolean = () => true) {
   const saved = data.state !== "ok" ? data.lastSaved : null;
   const display = data.state === "ok" ? data : saved?.data;
-  if (!display) return template("find", { need: escape(need), facts: escape(data.state === "ok" ? "" : data.message), rows: "" });
+  if (!display) return '<p class="facts">' + escape(data.state === "ok" ? "" : data.message) + "</p>";
   const rows = display.candidates.map(candidate => {
     const body = candidate.untrustedData;
     const publication = body.declared?.publisher?.name ?? body.declared?.publisherName;
@@ -90,17 +107,21 @@ export async function renderFind(need: string, data: Awaited<ReturnType<Core["fi
       cell("Observed status", [foundStatus, observations].filter(Boolean).join(", ")) +
       cell("30-day checks", typeof checks?.okCount === "number" && typeof checks?.probes === "number" ? checks.okCount + " of " + checks.probes : "", "num") +
       cell("Tool changes", changes === null ? "" : String(changes), changes ? "num differs" : "num") +
-      "<td>" + (type ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</td></tr>";
+      "<td>" + (type && canTrial(candidate.id) ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</td></tr>";
   });
-  return template("find", { need: escape(need), facts: data.state === "ok" ? (typeof display.total === "number" ? display.total + " records in the index · " : "") +
+  const facts = data.state === "ok" ? (typeof display.total === "number" ? display.total + " records in the index · " : "") +
     "showing " + rows.length + " · index answered in " + seconds(display.timeMs)
-    : escape(data.message) + (saved ? " Last saved answer on " + utc(saved.at) + "." : ""), rows: rows.join("") });
+    : escape(data.message) + (saved ? " Last saved answer on " + utc(saved.at) + "." : "");
+  return '<p class="facts">' + facts + "</p>" + (rows.length ?
+    heading("What the index says", "Declared values come from each publisher. Observed values are Wellknown's own checks. Neither shows what a server does when called. A trial does.") +
+    table(["Candidate", "Runs as", "Observed status", "30-day checks", "Tool changes", ""], rows.join("")) : "");
 }
 
 const stageNames: Record<string,string> = {
   sandbox_ready: "Sandbox ready", install: "Package install", start: "Server start", initialize: "Initialize",
   tools_list: "tools/list", probe: "Probe calls", cleanup: "Sandbox cleanup", index: "Index lookup", sandbox_start: "Sandbox start",
-  sandbox_exec: "Sandbox command", sandbox: "Sandbox",
+  runtime_bootstrap: "Guest runtime", sandbox_upload: "Stage inputs", sandbox_exec: "Run the probe",
+  sandbox_network: "Configure guest network", destroyed: "Sandbox destroyed", sandbox: "Sandbox",
 };
 const failureText: Record<string,string> = {
   authentication_required: "Authentication required", deadline: "Deadline reached", no_guest_report: "Guest report unavailable",
@@ -113,13 +134,17 @@ function stageRow(title: string, ms?: number, css?: string) {
     '</span><span class="t">' + (ms === undefined ? "" : seconds(ms)) + "</span></li>";
 }
 function running(sheet: Extract<DisplaySheet,{state:"running"}>) {
-  const names = ["sandbox_ready", "install", "start", "initialize", "tools_list", "probe", "cleanup"];
+  const names = ["index", "sandbox_ready", "sandbox_upload", "sandbox_exec", "runtime_bootstrap", "sandbox_network",
+    "install", "start", "initialize", "tools_list", "probe", "cleanup", "destroyed"];
   const at = sheet.stages.at(-1);
   const cursor = at ? names.indexOf(at.name) : 0;
   const rows = names.map((stage, position) => {
     const tick = sheet.stages.find(item => item.name === stage);
-    return stageRow(stageNames[stage], position === cursor ? Date.now()-Date.parse(sheet.startedAt) : tick?.ms,
-      position === cursor ? "now" : position > cursor ? "pending" : undefined);
+    if (position < cursor && !tick) return "";
+    const current = position === cursor;
+    const row = stageRow(stageNames[stage], current ? Date.now()-Date.parse(sheet.startedAt) : tick?.ms,
+      current ? "now" : position > cursor ? "pending" : undefined);
+    return current ? row.replace('<span class="t">', '<span class="t" data-started="' + Date.parse(sheet.startedAt) + '">') : row;
   });
   return '<h1 class="sheet">Trial</h1><p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + '</p>' +
     (sheet.need ? '<p class="facts">need: ' + escape(sheet.need) + "</p>" : "") +
@@ -137,8 +162,20 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>) {
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
     '<button class="plain" type="submit" name="decision" value="reject">Reject</button></div></form>';
 }
-export async function renderSheet(sheet: DisplaySheet) {
-  if (sheet.state === "running") return template("sheet", { content: running(sheet) });
+export async function renderTrialStart(candidateId: string, need?: string, github?: string) {
+  return template("sheet", { github: gitHub(github), content: '<section id="browser-trial" data-candidate="' + escape(candidateId) +
+    '" data-need="' + escape(need) + '"><h1 class="sheet">Trial</h1><p>Starting trial.</p></section>' });
+}
+
+export function capFragment(sampleId?: string) {
+  return '<h1 class="sheet">Trial</h1><p>The trial limit has been reached.' +
+    (sampleId ? ' <a href="/t/' + attr(sampleId) + '">Open the finished trial</a>.' : "") + "</p>";
+}
+export async function renderSheet(sheet: DisplaySheet, github?: string) {
+  return template("sheet", { github: gitHub(github), content: sheetFragment(sheet) });
+}
+export function sheetFragment(sheet: DisplaySheet) {
+  if (sheet.state === "running") return running(sheet);
   const observed = sheet.index.observation;
   const indexed = observed?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
@@ -153,18 +190,26 @@ export async function renderSheet(sheet: DisplaySheet) {
     } else finding("Agrees with the index.", "Both observations list " + indexed.length + " tools.");
   }
   const fetch = sheet.calls.items.find(item => item.tool === "fetch_url" && item.status === "ok");
-  const fetched = fetch?.untrustedData as { structuredContent?: { url_final?: string } } | undefined;
-  if (fetched?.structuredContent?.url_final === "https://example.com/" &&
-      sheet.network.items?.some(hit => hit.host === "gateway.pipeworx.io") &&
-      !sheet.network.items?.some(hit => hit.host === "example.com")) {
-    finding("Contacted a host beyond the page asked for.", "The sandbox contacted " + quote("gateway.pipeworx.io") +
-      " during the trial. The connection log has no entry for " + quote("example.com") + ".", "differs");
+  const call = sheet.calls.items.find(item => {
+    const url = item.arguments?.url;
+    if (typeof url !== "string") return false;
+    try { return !sheet.network.items?.some(hit => hit.host === new URL(url).hostname); } catch { return false; }
+  });
+  const registries = sheet.target ? new Set(destinations(sheet.target, [])) : new Set();
+  const additionalHosts = (sheet.network.items ?? []).map(hit => hit.host).filter(host => !registries.has(host));
+  if (call && additionalHosts.length) {
+    const askedHost = new URL(String(call.arguments?.url)).hostname;
+    const action = call.tool === "fetch_url" ? "fetch " + quote(askedHost) : "run " + quote(call.tool) + " for " + quote(askedHost);
+    finding("Contacted a host beyond the page asked for.", "The call to " + action + " went to " +
+      additionalHosts.map(quote).join(", ") + ". The sandbox never contacted " + quote(askedHost) + ".", "differs");
+  } else if (additionalHosts.length) {
+    finding("Contacted hosts beyond the registry.", additionalHosts.map(quote).join(", ") + ".", "differs");
   }
   if (fetch) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
   const targetDescription = sheet.target?.kind === "remote" ? "remote endpoint" :
-    sheet.target ? status(sheet) + " " + quote(sheet.target.version) : "";
-  const head = '<h1 class="sheet">' + quote(sheetName(sheet)) + (targetDescription ? ", trial of " + targetDescription : "") + '</h1>' +
+    sheet.target ? status(sheet) + " " + escape(sheet.target.version) : "";
+  const head = '<h1 class="sheet">' + escape(sheetName(sheet)) + (targetDescription ? ", trial of " + targetDescription : "") + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
     " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
       ? ", " + sheet.providerFacts.vcpu + " vCPU " + (sheet.providerFacts.memoryMib / 1024) + " GiB" : "") +
@@ -181,9 +226,9 @@ export async function renderSheet(sheet: DisplaySheet) {
   const calls = table(["Call", "Result", "Time"], sheet.calls.items.map(call => {
     const data = call.untrustedData as { structuredContent?: { text?: string }; content?: { text?: string }[] } | undefined;
     const text = data?.structuredContent?.text ?? data?.content?.[0]?.text ?? (data ? JSON.stringify(data) : undefined);
-    return "<tr>" + cell("Call", escape(call.tool), "mono") + cell("Result", (call.status === "ok" && text ? "Returned text" : escape(call.status)) +
+    return "<tr>" + cell("Call", escape(call.tool + (call.arguments ? " " + JSON.stringify(call.arguments) : "")), "mono") + cell("Result", (call.status === "ok" && text ? "Returned text" : escape(call.status)) +
       (text ? '<pre class="quoted">' + escape(text) + "</pre>" : "")) + cell("Time", seconds(call.ms), "num") + "</tr>";
-  }).join(""), "Time");
+  }).join(""), "Time", "calls");
   const hosts = table(["Host", "During", "Connections"], (sheet.network.items ?? []).map(hit =>
     "<tr>" + cell("Host", escape(hit.host), "mono" + (hit.host === "gateway.pipeworx.io" && fetch ? " differs" : "")) +
     cell("During", (hit.stages ?? []).map(stage => stageNames[stage] ?? stage).map(escape).join(" and ")) +
@@ -192,20 +237,25 @@ export async function renderSheet(sheet: DisplaySheet) {
     ? '<pre class="quoted">' + escape(sheet.files.added.join("\n")) + "</pre>" : "<p>None.</p>";
   const timeline = [];
   if (sheet.timeline.readyMs !== undefined) timeline.push(stageRow("Sandbox ready", sheet.timeline.readyMs));
-  for (const [key, ms] of Object.entries(sheet.timeline.measurementsMs)) {
-    const labels: Record<string,string> = { runtimeBootstrap:"Guest runtime ready", install:"Package installed", initialize:"Server answered initialize",
-      installAndInitialize:"Package installed and server answered initialize", toolsList:"tools/list answered" };
-    const startStage = key === "install" ? "install" : key === "toolsList" ? "tools_list" : "initialize";
-    const start = sheet.timeline.stages.find(stage => stage.name === startStage)?.ms;
-    if (labels[key]) timeline.push(stageRow(labels[key], start === undefined ? undefined : start + ms));
+  const timings = sheet.timeline.measurementsMs;
+  const oldCommandStart = sheet.providerFacts?.execMs === undefined ? undefined :
+    sheet.timeline.sandboxMs - sheet.providerFacts.execMs - (sheet.providerFacts.destroyMs ?? 0);
+  let end = oldCommandStart ?? sheet.timeline.readyMs ?? 0;
+  for (const [key, stage, label] of [
+    ["runtimeBootstrap", "runtime_bootstrap", "Guest runtime ready"], ["install", "install", "Package installed"],
+    ["installAndInitialize", "initialize", "Package installed and server answered initialize"],
+    ["initialize", "initialize", "Server answered initialize"], ["toolsList", "tools_list", "tools/list answered"],
+  ]) {
+    if (typeof timings[key] !== "number") continue;
+    end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(item => item.name === stage)?.ms ?? end) + timings[key]);
+    timeline.push(stageRow(label, end));
   }
-  if (fetch) {
-    const start = sheet.timeline.stages.find(stage => stage.name === "probe")?.ms;
-    if (start !== undefined) timeline.push(stageRow("fetch_url returned", start + fetch.ms));
+  for (const item of sheet.calls.items) {
+    end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(stage => stage.name === "probe")?.ms ?? end) + item.ms);
+    timeline.push(stageRow(item.tool + (item.status === "ok" ? " returned" : " finished"), end));
   }
-  if (sheet.failure) timeline.push(stageRow((stageNames[sheet.failure.stage] ?? "Trial") + " · " +
-    (failureText[sheet.failure.code] ?? "Evidence unavailable") + (sheet.failure.status ? " (HTTP " + sheet.failure.status + ")" : ""), undefined, "failed"));
-  if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.sandboxMs));
+  if (sheet.failure) timeline.push(stageRow(summary(sheet).text, Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
+  if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.stages.findLast(stage => stage.name === "destroyed")?.ms ?? sheet.timeline.sandboxMs));
   const receipt = sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature unverified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
@@ -218,5 +268,5 @@ export async function renderSheet(sheet: DisplaySheet) {
     heading("Files", "Files present in the working directory after the run and absent before it. Package caches are excluded. Reads and files removed during the run are outside this view.") + files +
     heading("Timeline") + '<ul class="stages">' + timeline.join("") + "</ul>" +
     heading("Receipt", "A signed record of this trial in the Wellknown receipt format.") + receipt;
-  return template("sheet", { content });
+  return content;
 }

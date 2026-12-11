@@ -223,7 +223,7 @@ async function prepareSandRun(base: string, key: string, path: string, input: Sa
   ];
   if (bootstrap) files.push(["bootstrap.sh", await readFile(new URL("../guest/bootstrap.sh", import.meta.url), "utf8")]);
   for (const [name, content] of files) await uploadSandFile(base, key, path, directory + "/" + name, content);
-  const setup = bootstrap ? "echo STAGE runtime_bootstrap; began=$(date +%s%3N); sh bootstrap.sh " + input.target.kind +
+  const setup = bootstrap ? "echo STAGE runtime_bootstrap; began=$(date +%s%3N); echo BOOTSTRAP_AT $began; sh bootstrap.sh " + input.target.kind +
     "; echo BOOTSTRAP_MS $(($(date +%s%3N)-began)); chmod -R a+rX runtime; " : "";
   return "set -eu; umask 077; cd " + directory + "; " + setup +
     "ulimit -f 4096; env -i PATH=\"$PWD/runtime/bin:$PATH\" LANG=C.UTF-8 timeout -k 2 88 python3 probe.py config.json";
@@ -241,6 +241,7 @@ export class SandcoverySandbox implements Sandbox {
   }
   async run(input: SandboxRequest, progress?: Stage): Promise<RunResult> {
     const started = performance.now();
+    const wallStarted = Date.now();
     const elapsed = () => Math.round(performance.now() - started);
     let path: string | undefined;
     let readyMs: number | undefined;
@@ -271,14 +272,22 @@ export class SandcoverySandbox implements Sandbox {
       readyMs = elapsed();
       progress?.("sandbox_ready", readyMs);
       stage = "sandbox_upload";
+      progress?.(stage, elapsed());
       const command = await prepareSandRun(this.base, this.key, path, input, this.freeEc2);
       stage = "sandbox_exec";
+      progress?.(stage, elapsed());
       const execStarted = elapsed();
       const result = await cloud(this.base, this.key, path + "/exec", "POST", {
         command, timeout_seconds: 120,
       }, undefined, 130_000);
       providerFacts.execMs = elapsed() - execStarted;
       probe = digestReport(result.stdout ?? "");
+      const output = result.stdout ?? "";
+      const boot = /^BOOTSTRAP_AT (\d+)\r?$/m.exec(output);
+      if (boot) progress?.("runtime_bootstrap", Math.max(execStarted, Number(boot[1]) - wallStarted));
+      for (const match of output.matchAll(/^AT ([a-z_]+) (\d+)\r?$/gm)) {
+        progress?.(match[1], Math.max(execStarted, Math.min(elapsed(), Number(match[2]) - wallStarted)));
+      }
       if (probe.failure?.code === "no_guest_report" && typeof result.stderr === "string" && result.stderr.trim()) {
         probe.diagnostic = result.stderr.slice(0, 2048);
       }

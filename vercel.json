@@ -1,0 +1,5 @@
+{
+  "rewrites": [{ "source": "/:path*", "destination": "/api/index?__trial_route=:path*" }],
+  "functions": { "api/index.ts": { "includeFiles": "{guest,views}/**", "maxDuration": 300 } },
+  "crons": [{ "path": "/api/warm", "schedule": "*/10 * * * *" }]
+}

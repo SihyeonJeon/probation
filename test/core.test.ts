@@ -66,7 +66,10 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
   };
   const index = new IndexClient({ http: indexHttp, key: "test-only-key" });
   const core = new Core({ sandbox, store, publicUrl: "https://trial.example.com", index, extraHosts: new Set(), receiptKey: privateKey });
-  const server = createServer(handler(core, { publicUrl: "https://trial.example.com", trialKey: "runner", reviewKey: "reviewer" }));
+  const sampleId = "ae00d99a-76b9-4d91-8c81-b1415a110ecc";
+  const server = createServer(handler(core, { publicUrl: "https://trial.example.com", trialKey: "runner", reviewKey: "reviewer",
+    sampleId, publicTrials: new Set([candidateId]), publicProbes: { [candidateId]: [{ tool: "read", arguments: { url: remote } }] },
+    hourlyCap: 1, github: "https://github.com/example" }));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -97,12 +100,25 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.ok(html.includes("Approved by a person"));
     assert.ok(html.includes("&lt;script&gt;"));
     assert.ok(!html.includes("<script>"));
-    const find = await (await fetch(base + "/find?need=read+text")).text();
+    const find = await (await fetch(base + "/api/find?need=read+text&stream=1")).text();
     assert.ok(find.includes("12 of 13"));
     const recheck = await core.recheck(probe.id);
     assert.equal(recheck.state, "matches");
     assert.equal(recheck.indexChangesSinceApproval?.length, 1);
     assert.equal(starts, 3);
+    const demo = () => fetch(base + "/api/demo", {
+      method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ candidateId, need: "read text" }),
+    });
+    const frames = (await (await demo()).text()).trim().split("\n").map(line => JSON.parse(line));
+    assert.ok(frames[0].html.includes("Timeline"));
+    assert.ok(frames.at(-1).html.includes("example.com/mcp"));
+    assert.ok(frames.at(-1).url.startsWith("/t/"));
+    const capped = await (await demo()).text();
+    assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
+    assert.equal(starts, 4);
+    const homepage = await (await fetch(base + "/")).text();
+    assert.ok(homepage.includes('href="/#trials"') && homepage.includes('id="agent"'));
+    assert.ok(homepage.includes('href="https://github.com/example"'));
   } finally {
     await mcp.close();
     server.closeAllConnections();
@@ -126,4 +142,44 @@ test("index deadlines distinguish a timeout from an empty search result", async 
   assert.equal(response.state, "index_timeout");
   assert.deepEqual(calls, ["/api/v1/resolve", "/api/v1/search"]);
   assert.deepEqual(response.candidates, []);
+});
+
+test("first discovery response renders while the second is pending and its merge survives a restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"mcp-find-test-"));
+  const store = new FileStore(dir);
+  const calls: string[] = [];
+  const second = { ...hit, id: "ag_example5678", name: "Preferred demo" };
+  let resolveSearch!: (response: Response) => void;
+  const search = new Promise<Response>(resolve => { resolveSearch = resolve; });
+  const fakeIndex: typeof fetch = async (input, options) => {
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    if (path.endsWith("/resolve")) return Response.json({ candidates: [hit] });
+    if (path.endsWith("/search")) return search;
+    return indexHttp(input, options);
+  };
+  try {
+    const index = new IndexClient({ store, http: fakeIndex, preferred: { "read text": [second.id] } });
+    let first = "";
+    let notify!: () => void;
+    const event = new Promise<void>(resolve => { notify = resolve; });
+    const pending = index.find("read text", 2, partial => {
+      if (!first) { first = partial.candidates[0].id; notify(); }
+    });
+    await event;
+    assert.equal(first, hit.id);
+    assert.deepEqual(calls.slice(0,2), ["/api/v1/resolve", "/api/v1/search"]);
+    resolveSearch(Response.json({ results: [hit, second], total: 2 }));
+    const completed = await pending;
+    assert.deepEqual(completed.candidates.map(row => row.id), [second.id, hit.id]);
+    const silent: typeof fetch = (_input, options) => new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("Test deadline missed.")), 300);
+      options?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(options.signal?.reason); }, { once: true });
+    });
+    const restored = await new IndexClient({ store: new FileStore(dir), http: silent, deadline: 15 }).find("read   text", 2);
+    assert.equal(restored.state, "index_timeout");
+    if (restored.state !== "index_timeout") assert.fail("Expected a saved answer.");
+    assert.deepEqual(restored.lastSaved?.data.candidates.map(row => row.id), [second.id, hit.id]);
+    assert.ok(restored.lastSaved?.at);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

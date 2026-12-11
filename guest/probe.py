@@ -79,6 +79,7 @@ def stage_event(stage):
     global CURRENT_STAGE
     CURRENT_STAGE = stage
     print("STAGE " + stage, flush=True)
+    print("AT " + stage + " " + str(time.time_ns() // 1_000_000), flush=True)
 
 
 def lock_network(uid, port):

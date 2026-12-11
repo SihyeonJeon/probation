@@ -106,3 +106,6 @@ footer{margin:96px 0 0;padding:24px 0 48px;border-top:1px solid var(--line);font
   table.stack td.num{padding-left:0}
   table.stack td[data-label]::before{content:attr(data-label) "  ";font:500 13px/1.4 var(--sans);color:var(--ink-2)}
 }
+
+table.calls th:nth-child(1){width:40%}
+table.calls th:nth-child(2){width:48%}
