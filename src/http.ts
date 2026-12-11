@@ -1,0 +1,155 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import { Core, ServiceError } from "./core.ts";
+import { findInput, id as candidateId, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
+import { renderFind, renderHome, renderSheet, stylesheet } from "./ui.ts";
+
+const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
+const now = (text: string) => ({ content: [{ type: "text" as const, text }] });
+const result = (value: unknown) => now(JSON.stringify(value));
+
+function same(actual: string | undefined, expected: string | undefined) {
+  return !!actual && !!expected && Buffer.byteLength(actual) === Buffer.byteLength(expected)
+    && timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
+}
+function bearer(request: IncomingMessage, key: string | undefined) {
+  return same(request.headers.authorization, key && "Bearer " + key);
+}
+function reviewer(request: IncomingMessage, key: string | undefined) {
+  if (bearer(request, key)) return true;
+  const auth = request.headers.authorization;
+  if (!auth?.startsWith("Basic ")) return false;
+  const value = Buffer.from(auth.slice(6), "base64").toString("utf8");
+  const separator = value.indexOf(":");
+  return separator >= 0 && same(value.slice(separator + 1), key);
+}
+function send(response: ServerResponse, status: number, body: string, type: string) {
+  response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
+  response.end(body);
+}
+function json(response: ServerResponse, status: number, data: unknown) {
+  send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
+}
+function page(response: ServerResponse, body: string) {
+  send(response, 200, body, "text/html; charset=utf-8");
+}
+function redirect(response: ServerResponse, location: string) {
+  response.writeHead(303, { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  response.end();
+}
+async function body(request: IncomingMessage) {
+  const bytes: Buffer[] = [];
+  let size = 0;
+  for await (const part of request.iterator({ destroyOnReturn: false })) {
+    size += part.length;
+    if (size > 65536) { request.resume(); throw new ServiceError(413, "The request exceeds 64 KiB."); }
+    bytes.push(part);
+  }
+  const text = Buffer.concat(bytes).toString("utf8");
+  if (request.headers["content-type"]?.split(";")[0] === "application/x-www-form-urlencoded") {
+    return Object.fromEntries(new URLSearchParams(text));
+  }
+  try { return JSON.parse(text) as unknown; }
+  catch { throw new ServiceError(400, "Send a valid JSON document."); }
+}
+function message(error: unknown) {
+  if (error instanceof z.ZodError) return new ServiceError(400, "Check the request fields.");
+  return error instanceof ServiceError ? error : new ServiceError(500, "The service could not complete the request.");
+}
+
+async function mcp(core: Core, request: IncomingMessage, response: ServerResponse, allowRun: boolean) {
+  const server = new McpServer({ name: SERVICE_NAME, version: "0.1.0" });
+  const guard = async (operation: () => Promise<unknown>, write = false) => {
+    if (write && !allowRun) return { ...now("A trial token is required."), isError: true };
+    try { return result(await operation()); } catch (error) { return { ...now(message(error).message), isError: true }; }
+  };
+  server.registerTool("find", { description: "Find indexed MCP servers for a need.", inputSchema: findInput },
+    input => guard(() => core.find(input.need, input.limit)));
+  server.registerTool("trial", { description: "List tools in a fresh sandbox. Probe calls require the hash from a prior trial of the same target.", inputSchema: trialInput },
+    input => guard(() => core.run(input), true));
+  server.registerTool("decision", { description: "Read the person's decision for a trial.", inputSchema: z.object({ id: sheetId }) },
+    input => guard(() => core.decision(input.id)));
+  server.registerTool("recheck", { description: "Compare a fresh sandbox tool list with a pinned approval.", inputSchema: z.object({ id: sheetId }) },
+    input => guard(() => core.recheck(input.id), true));
+  server.registerTool("evidence", { description: "Read a trial's evidence sheet.", inputSchema: z.object({ id: sheetId }) },
+    input => guard(() => core.get(input.id)));
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  response.on("close", () => { void server.close().catch(() => {}); });
+  await server.connect(transport);
+  await transport.handleRequest(request, response, request.method === "POST" ? await body(request) : undefined);
+}
+type Settings = { publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; publicTrials?: Set<string> };
+export function handler(core: Core, settings: Settings) {
+  let demoRemaining = 6;
+  return async (request: IncomingMessage, response: ServerResponse) => {
+    try {
+      const url = new URL(request.url ?? "/", settings.publicUrl);
+      const path = url.pathname;
+      const get = request.method === "GET";
+      const post = request.method === "POST";
+      if (post && request.headers.origin && request.headers.origin !== new URL(settings.publicUrl).origin) {
+        throw new ServiceError(403, "This origin cannot submit requests.");
+      }
+      const trialAllowed = bearer(request, settings.trialKey) || reviewer(request, settings.trialKey);
+      if (path === "/mcp") return await mcp(core, request, response, trialAllowed);
+      if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId));
+      if (get && path === "/styles.css") return send(response, 200, await stylesheet(), "text/css; charset=utf-8");
+      if (get && (path === "/find" || path === "/api/find")) {
+        const input = findInput.parse({ need: url.searchParams.get("need"), limit: 6 });
+        const data = await core.find(input.need, input.limit);
+        return path === "/find" ? page(response, await renderFind(input.need, data)) : json(response, 200, data);
+      }
+      if (post && path === "/api/trials") {
+        if (!trialAllowed) throw new ServiceError(401, "A trial token is required.");
+        return json(response, 201, await core.run(trialInput.parse(await body(request))));
+      }
+      if (get && path === "/trial") {
+        const id = candidateId.parse(url.searchParams.get("candidate"));
+        const open = settings.publicTrials?.has(id) && demoRemaining > 0;
+        if (!trialAllowed && !open) {
+          if (settings.trialKey) response.setHeader("WWW-Authenticate", 'Basic realm="Trial access"');
+          throw new ServiceError(401, "A trial token is required.");
+        }
+        const pending = await core.run(trialInput.parse({ candidateId: id, need: url.searchParams.get("need") ?? undefined }), false, true);
+        if (!trialAllowed) demoRemaining--;
+        return redirect(response, "/t/" + pending.id);
+      }
+      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck)?$/.exec(path);
+      if (match) {
+        const id = sheetId.parse(match[1]);
+        const action = match[2];
+        if (get && action === "/decision") return json(response, 200, await core.decision(id));
+        if (post && action === "/decision") {
+          if (!reviewer(request, settings.reviewKey)) {
+            if (settings.reviewKey && path.startsWith("/t/")) response.setHeader("WWW-Authenticate", 'Basic realm="Trial review"');
+            throw new ServiceError(401, "A review token is required.");
+          }
+          const input = reviewInput.parse(await body(request));
+          const value = await core.review(id, input.decision, input.note);
+          return path.startsWith("/t/") ? redirect(response, "/t/" + id) : json(response, 200, value);
+        }
+        if (post && action === "/recheck") {
+          if (!trialAllowed) throw new ServiceError(401, "A trial token is required.");
+          return json(response, 200, await core.recheck(id));
+        }
+        if (get && (!action || action === ".json")) {
+          const sheet = await core.get(id);
+          if (!sheet) throw new ServiceError(404, "Trial not found.");
+          if (path.startsWith("/api/") || action === ".json") return json(response, 200, sheet);
+          if (sheet.state === "running") response.setHeader("Refresh", "2");
+          return page(response, await renderSheet(sheet));
+        }
+      }
+      throw new ServiceError(404, "Page not found.");
+    } catch (error) {
+      if (response.headersSent) { if (!response.writableEnded) response.end(); return; }
+      const problem = message(error);
+      json(response, problem.status, { error: problem.message });
+    }
+  };
+}

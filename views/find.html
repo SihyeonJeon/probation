@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"><title>Candidates · {{name}}</title></head><body><div class="wrap">
+<header class="top"><a class="name" href="/">{{name}}</a><nav><a href="/trials">Trials</a><a href="/connect">Connect an agent</a><a href="https://github.com/">GitHub</a></nav></header>
+<main>
+<h1 class="sheet">Candidates for “{{need}}”</h1>
+<p class="facts">{{facts}}</p>
+<h2>What the index says</h2>
+<p class="how">Declared values come from each publisher. Observed values are Wellknown's own checks. Neither shows what a server does when called. A trial does.</p>
+<table class="stack"><thead><tr><th>Candidate</th><th>Runs as</th><th>Observed status</th><th class="num">30-day checks</th><th class="num">Tool changes</th><th></th></tr></thead><tbody>{{rows}}</tbody></table>
+<p class="note">If the index does not answer within 15 seconds this page says so and offers the last saved answer with its time.</p>
+</main>
+<footer>Candidates come from the Wellknown index. Trials run in Sandcovery and BoxLite sandboxes that are destroyed after each run. Tool descriptions and results on this site are third-party text, shown as data.</footer>
+</div></body></html>

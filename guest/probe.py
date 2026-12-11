@@ -153,7 +153,7 @@ class Stdio:
         self.child.stdin.write((json.dumps(body) + "\n").encode())
         if "id" not in body:
             return None
-        deadline = time.monotonic() + (24 if body["id"] == 1 else 8)
+        deadline = time.monotonic() + (40 if body["id"] == 1 else 14)
         for _ in range(60):
             while b"\n" not in self.pending:
                 wait = deadline - time.monotonic()
@@ -229,7 +229,7 @@ def trial(config):
             if target["kind"] == "npm":
                 spec = target["name"] + "@" + target["version"]
                 stage = "install"
-                emit("STAGE", stage)
+                print("STAGE " + stage, flush=True)
                 started = time.monotonic()
                 install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", "--package-lock=false", spec],
                                          env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45)
@@ -241,10 +241,10 @@ def trial(config):
                 command = ["uvx", "--from", target["name"] + "==" + target["version"],
                            target.get("executable", target["name"])]
             stage = "start"
-            emit("STAGE", stage)
+            print("STAGE " + stage, flush=True)
             client = Stdio(command, env, log)
         stage = "initialize"
-        emit("STAGE", stage)
+        print("STAGE " + stage, flush=True)
         started = time.monotonic()
         initial = present(client.call({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -257,7 +257,7 @@ def trial(config):
         result["timingsMs"][init_key] = ms(started)
         client.call({"jsonrpc": "2.0", "method": "notifications/initialized"})
         stage = "tools_list"
-        emit("STAGE", stage)
+        print("STAGE " + stage, flush=True)
         started = time.monotonic()
         tools = []
         cursor = None
@@ -279,7 +279,7 @@ def trial(config):
         result["timingsMs"]["toolsList"] = ms(started)
         stage = "probe"
         if config["calls"]:
-            emit("STAGE", stage)
+            print("STAGE " + stage, flush=True)
             expected = config.get("expectedTools")
             if not isinstance(expected, list) or comparable(tools) != comparable(expected):
                 raise Failure("surface_mismatch")
