@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { trialOffers } from "../src/offer.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Core } from "../src/core.ts";
@@ -68,7 +69,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
   const core = new Core({ sandbox, store, publicUrl: "https://trial.example.com", index, extraHosts: new Set(), receiptKey: privateKey });
   const sampleId = "ae00d99a-76b9-4d91-8c81-b1415a110ecc";
   const server = createServer(handler(core, { publicUrl: "https://trial.example.com", trialKey: "runner", reviewKey: "reviewer",
-    sampleId, publicTrials: new Set([candidateId]), publicProbes: { [candidateId]: [{ tool: "read", arguments: { url: remote } }] },
+    sampleId, offerSecret: "test-offer", publicProbes: { [candidateId]: [{ tool: "read", arguments: { url: remote } }] },
     hourlyCap: 1, github: "https://github.com/example" }));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -106,13 +107,20 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(recheck.state, "matches");
     assert.equal(recheck.indexChangesSinceApproval?.length, 1);
     assert.equal(starts, 3);
+    const offer = trialOffers("test-offer").sign({ candidateId, target, name: "Example", need: "read text" });
     const demo = () => fetch(base + "/api/demo", {
-      method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ candidateId, need: "read text" }),
+      method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ offer }),
     });
     const frames = (await (await demo()).text()).trim().split("\n").map(line => JSON.parse(line));
     assert.ok(frames[0].html.includes("Timeline"));
     assert.ok(frames.at(-1).html.includes("example.com/mcp"));
     assert.ok(frames.at(-1).url.startsWith("/t/"));
+    const anonymousFind = await (await fetch(base + "/api/find?need=read+text&stream=1")).text();
+    assert.ok(anonymousFind.includes("Run a trial") && anonymousFind.includes("candidates"));
+    const forged = await fetch(base + "/api/demo", {
+      method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ offer: "invalid" }),
+    });
+    assert.equal(forged.status,400);
     const capped = await (await demo()).text();
     assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
     assert.equal(starts, 4);

@@ -36,7 +36,7 @@ if (trial) {
   }, 250);
   fetch("/api/demo", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ candidateId: trial.dataset.candidate, need: trial.dataset.need || undefined }),
+    body: JSON.stringify({ offer: trial.dataset.offer }),
   }).then(response => consume(response, event => {
     trial.innerHTML = event.html;
     if (event.url) history.replaceState(null, "", event.url);

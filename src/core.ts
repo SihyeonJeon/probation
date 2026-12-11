@@ -3,6 +3,7 @@ import { canonical, difference, normalize, sha, type Tool, type TrialInput } fro
 import { IndexClient, targets } from "./index-client.ts";
 import type { EvidenceStore } from "./store.ts";
 import type { FindResult } from "./index-client.ts";
+import type { Offer } from "./offer.ts";
 import type { Target } from "./model.ts";
 import type { RunResult, Sandbox } from "./sandbox.ts";
 
@@ -16,7 +17,7 @@ type Options = {
 };
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string };
-export type Pending = { id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
+export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
   stages: { name: string; ms: number }[] };
 
 type DemoPrior = {
@@ -24,11 +25,6 @@ type DemoPrior = {
   candidate: { untrustedData: { name?: string; handle?: string } };
   index: { observation?: { endpointId?: string; lastSeenAt?: string; untrustedData: { tools: Tool[] } } | null };
 };
-class DemoBaselineFailure extends Error {
-  readonly run: RunResult;
-  constructor(run: RunResult) { super(); this.run = run; }
-}
-
 export class Core {
   private readonly options: Options;
   private readonly running = new Map<string, Pending>();
@@ -96,23 +92,23 @@ export class Core {
     }
     return execution;
   }
-  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, demo = false) {
+  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, preset = false, offered?: Offer) {
     if (this.running.size >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
     if (input.extraHosts.some(host => !this.options.extraHosts.has(host))) {
       throw new ServiceError(403, "One or more extra hosts need service approval.");
     }
     const id = randomUUID();
     const pending: Pending = { id, state: "running", candidateId: input.candidateId, need: input.need,
-      startedAt: new Date().toISOString(), stages: [{ name: "index", ms: 0 }] };
+      startedAt: new Date().toISOString(), name: offered?.name, target: offered?.target ?? input.target, calls: input.calls, stages: [{ name: "index", ms: 0 }] };
     this.running.set(id, pending);
     update?.(pending);
-    const execution = this.execute(input, pending, fresh, update, demo).then(async sheet => {
+    const execution = this.execute(input, pending, fresh, update, preset, offered).then(async sheet => {
       await this.options.store.put("sheet", id, sheet);
       return sheet;
     }).finally(() => this.running.delete(id));
     return { pending, execution };
   }
-  async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, demo = false) {
+  async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer) {
     const started = performance.now();
     const index = await this.options.index.details(input.candidateId, fresh);
     const candidates = targets(index);
@@ -123,16 +119,18 @@ export class Core {
           return input.target.kind !== "remote" && candidate.name === input.target.name && candidate.version === input.target.version;
         })
       : candidates[0];
-    const previous = demo ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
+    const previous = offered ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
       sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined;
-    const target = previous?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
+    const target = offered?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
     let expected: Tool[] | undefined;
-    if (target && input.calls.length && (input.expectedHash || demo)) {
+    if (target && input.calls.length && input.expectedHash) {
       // The full surface comes from a previous saved run for this exact target, never from agent-supplied schemas.
       const recent = await this.options.store.recent<Sheet>(250);
       expected = recent.find(sheet => sheet.candidateId === input.candidateId &&
-        canonical(sheet.target) === canonical(target) && sheet.surface && (demo || sheet.surface.hash === input.expectedHash))?.surface?.untrustedData.tools;
+        canonical(sheet.target) === canonical(target) && sheet.surface && sheet.surface.hash === input.expectedHash)?.surface?.untrustedData.tools;
     }
+    pending.name ??= index.record?.declared?.name ?? index.hit?.name ?? previous?.candidate.untrustedData.name;
+    pending.target = target;
     const elapsed = () => Math.round(performance.now() - started);
     const sandboxStart = elapsed();
     const stage = (name: string, ms: number) => {
@@ -141,28 +139,17 @@ export class Core {
     };
     let run: RunResult;
     const fail = !target ? { stage: "index", code: index.unavailable.length ? "target_unavailable" : "target_not_indexed" }
-      : input.calls.length && !expected && !demo ? { stage: "probe", code: "prior_surface_required" } : null;
+      : input.calls.length && !expected && !preset ? { stage: "probe", code: "prior_surface_required" } : null;
     if (fail || !target) {
       run = { probe: { failure: fail!, calls: [], timingsMs: {} }, cleanup: "not_created", ms: 0,
         networkMethod: "No sandbox ran." };
     } else {
       try {
-        let runOffset = sandboxStart;
-        if (demo && input.calls.length && !expected) {
-          const baseline = await this.options.sandbox.run({ target, calls: [], extraHosts: input.extraHosts },
-            (name, ms) => stage(name, runOffset + ms));
-          expected = baseline.probe.tools;
-          if (!expected || baseline.cleanup !== "destroyed") {
-            run = baseline;
-            throw new DemoBaselineFailure(run);
-          }
-          runOffset = elapsed();
-        }
-        run = await this.options.sandbox.run({ target, calls: input.calls, extraHosts: input.extraHosts, expectedTools: expected },
-          (name, ms) => stage(name, runOffset + ms));
-        stage(run.cleanup === "destroyed" ? "destroyed" : "cleanup", runOffset + run.ms);
-      } catch (error) {
-        run = error instanceof DemoBaselineFailure ? error.run : { probe: { failure: { stage: "sandbox", code: "sandbox_unavailable" }, calls: [], timingsMs: {} },
+        run = await this.options.sandbox.run({ target, calls: input.calls, extraHosts: input.extraHosts, expectedTools: expected, preset },
+          (name, ms) => stage(name, sandboxStart + ms));
+        stage(run.cleanup === "destroyed" ? "destroyed" : "cleanup", sandboxStart + run.ms);
+      } catch {
+        run = { probe: { failure: { stage: "sandbox", code: "sandbox_unavailable" }, calls: [], timingsMs: {} },
           cleanup: "unknown", ms: 0, networkMethod: "No network report was available." };
       }
     }
@@ -178,7 +165,7 @@ export class Core {
     const evidence = {
       id: pending.id, state: "finished" as const, publicUrl: this.options.publicUrl + "/t/" + pending.id,
       startedAt: pending.startedAt, finishedAt: new Date().toISOString(), candidateId: input.candidateId, need: input.need,
-      candidate: { untrustedData: { name: index.record?.declared?.name ?? index.hit?.name ?? previous?.candidate.untrustedData.name, handle: index.record?.handle ?? index.hit?.handle ?? previous?.candidate.untrustedData.handle } },
+      candidate: { untrustedData: { name: pending.name, handle: index.record?.handle ?? index.hit?.handle ?? previous?.candidate.untrustedData.handle } },
       target, extraHosts: input.extraHosts, provider: this.options.sandbox.name,
       providerFacts: run.providerFacts,
       surface, difference: diff, cleanup: run.cleanup,

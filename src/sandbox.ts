@@ -26,7 +26,7 @@ export type RunResult = {
   };
 };
 export type SandboxRequest = {
-  target: Target; calls: TrialInput["calls"]; extraHosts: string[]; expectedTools?: Tool[];
+  target: Target; calls: TrialInput["calls"]; extraHosts: string[]; expectedTools?: Tool[]; preset?: boolean;
 };
 export type Stage = (name: string, elapsedMs: number) => void;
 export interface Sandbox {
@@ -51,7 +51,7 @@ function digestReport(output: string): ProbeResult {
       return result;
     } catch {}
   }
-  const stage = lines.findLast(line => /^STAGE [a-z_]+\r?$/.test(line))?.trim().slice(6);
+  const stage = lines.findLast(line => /^STAGE [a-z_0-9]+\r?$/.test(line))?.trim().slice(6);
   return failure(stage ?? "sandbox_exec", "no_guest_report");
 }
 function summarize(hosts: [string, string | undefined][]) {
@@ -110,7 +110,7 @@ export class QemuSandbox implements Sandbox {
         if (line === "READY") {
           readyMs = elapsed();
           progress?.("sandbox_ready", readyMs);
-        } else if (/^STAGE [a-z_]+$/.test(line)) {
+        } else if (/^STAGE [a-z_0-9]+$/.test(line)) {
           const name = line.slice(6);
           stages.push({ at: Date.now(), name });
           progress?.(name, elapsed());
@@ -195,8 +195,17 @@ function cloudError(stage: string, error: unknown) {
   return result;
 }
 function cloudNetwork(probe: ProbeResult) {
-  return Array.isArray(probe.networkEvents) ? summarize(probe.networkEvents.map(event => [event.host, event.stage]))
-    : Array.isArray(probe.destinations) ? summarize(probe.destinations.map(host => [host, undefined])) : undefined;
+  if (!Array.isArray(probe.networkEvents)) {
+    return Array.isArray(probe.destinations) ? summarize(probe.destinations.map(host => [host, undefined])) : undefined;
+  }
+  const result = new Map<string, { connections: Set<number>; stages: Set<string> }>();
+  for (const [index, event] of probe.networkEvents.entries()) {
+    const row = result.get(event.host) ?? { connections: new Set(), stages: new Set() };
+    row.connections.add(event.connection ?? index);
+    row.stages.add(event.stage);
+    result.set(event.host, row);
+  }
+  return [...result].map(([host, row]) => ({ host, count: row.connections.size, stages: [...row.stages] }));
 }
 
 async function uploadSandFile(base: string, key: string, sandboxPath: string, path: string, body: string) {
@@ -285,7 +294,7 @@ export class SandcoverySandbox implements Sandbox {
       const output = result.stdout ?? "";
       const boot = /^BOOTSTRAP_AT (\d+)\r?$/m.exec(output);
       if (boot) progress?.("runtime_bootstrap", Math.max(execStarted, Number(boot[1]) - wallStarted));
-      for (const match of output.matchAll(/^AT ([a-z_]+) (\d+)\r?$/gm)) {
+      for (const match of output.matchAll(/^AT ([a-z_0-9]+) (\d+)\r?$/gm)) {
         progress?.(match[1], Math.max(execStarted, Math.min(elapsed(), Number(match[2]) - wallStarted)));
       }
       if (probe.failure?.code === "no_guest_report" && typeof result.stderr === "string" && result.stderr.trim()) {
@@ -314,7 +323,7 @@ export class SandcoverySandbox implements Sandbox {
     }
     return { probe, ms, readyMs, cleanup, providerFacts, network: cloudNetwork(probe),
       networkMethod: this.freeEc2
-        ? "Successful guest-proxy connections after runtime bootstrap. Package processes run with guest firewall rules. Provider traffic, bootstrap and gateway-side requests are outside this view."
+        ? "Successful guest-proxy connections and stages carrying traffic after runtime bootstrap. Package processes run with guest firewall rules. Provider traffic, bootstrap and gateway-side requests are outside this view."
         : "Successful guest-proxy connections. Direct traffic and gateway-side requests are outside this view." };
   }
 }

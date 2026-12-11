@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { SERVICE_NAME, destinations } from "./model.ts";
+import type { Offer } from "./offer.ts";
+import type { TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Sheet } from "./core.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
@@ -87,7 +89,7 @@ export async function renderFind(need: string, github?: string) {
     discovery: '<p class="facts" data-wait>Waiting for the index. <span>0 s</span></p>' });
 }
 
-export function findFragment(need: string, data: Awaited<ReturnType<Core["find"]>>, canTrial: (id: string) => boolean = () => true) {
+export function findFragment(need: string, data: Awaited<ReturnType<Core["find"]>>, signOffer: (offer: Offer) => string) {
   const saved = data.state !== "ok" ? data.lastSaved : null;
   const display = data.state === "ok" ? data : saved?.data;
   if (!display) return '<p class="facts">' + escape(data.state === "ok" ? "" : data.message) + "</p>";
@@ -100,21 +102,23 @@ export function findFragment(need: string, data: Awaited<ReturnType<Core["find"]
     const foundStatus = typeof candidate.status === "string" ? quote(candidate.status) : "";
     const checks = candidate.reliability30d;
     const changes = candidate.toolSurfaceChanges;
-    const link = "/trial?" + new URLSearchParams({ candidate: candidate.id, need });
+    const offer = type ? signOffer({ candidateId: candidate.id, need, target: candidate.targets[0],
+      name: String(body.name ?? "Candidate name unavailable").slice(0,200) }) : "";
+    const link = "/trial?" + new URLSearchParams({ candidate: candidate.id, offer });
     return "<tr>" + cell("Candidate", '<a href="' + escape(recordLink(candidate.handle, candidate.id)) + '">' +
       quote(body.name ?? candidate.id) + '</a><span class="sub">' + quote(publication) + "</span>") +
       cell("Runs as", type === "npm" ? "npm package" : type === "pypi" ? "PyPI package" : type === "remote" ? "remote endpoint" : "") +
       cell("Observed status", [foundStatus, observations].filter(Boolean).join(", ")) +
       cell("30-day checks", typeof checks?.okCount === "number" && typeof checks?.probes === "number" ? checks.okCount + " of " + checks.probes : "", "num") +
       cell("Tool changes", changes === null ? "" : String(changes), changes ? "num differs" : "num") +
-      "<td>" + (type && canTrial(candidate.id) ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</td></tr>";
+      "<td>" + (type ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</td></tr>";
   });
   const facts = data.state === "ok" ? (typeof display.total === "number" ? display.total + " records in the index · " : "") +
     "showing " + rows.length + " · index answered in " + seconds(display.timeMs)
     : escape(data.message) + (saved ? " Last saved answer on " + utc(saved.at) + "." : "");
   return '<p class="facts">' + facts + "</p>" + (rows.length ?
     heading("What the index says", "Declared values come from each publisher. Observed values are Wellknown's own checks. Neither shows what a server does when called. A trial does.") +
-    table(["Candidate", "Runs as", "Observed status", "30-day checks", "Tool changes", ""], rows.join("")) : "");
+    table(["Candidate", "Runs as", "Observed status", "30-day checks", "Tool changes", ""], rows.join(""), undefined, "candidates") : "");
 }
 
 const stageNames: Record<string,string> = {
@@ -129,25 +133,39 @@ const failureText: Record<string,string> = {
   target_unavailable: "Indexed target unavailable", target_not_indexed: "Target absent from the index", prior_surface_required: "Prior tool surface required",
   surface_mismatch: "Tool surface changed before calls", destroy_failed: "Sandbox cleanup failed", provider_http_error: "Sandbox provider returned an error",
 };
+function andList(values: string[]) {
+  return values.length < 2 ? values.join("") : values.slice(0,-1).join(", ") + " and " + values.at(-1);
+}
 function stageRow(title: string, ms?: number, css?: string) {
   return "<li" + (css ? ' class="' + css + '"' : "") + "><span>" + escape(title) +
     '</span><span class="t">' + (ms === undefined ? "" : seconds(ms)) + "</span></li>";
 }
+function title(name: unknown, target?: Target) {
+  return escape(name ?? "Trial") + (target ? ", trial of " + status({ target }) +
+    (target.kind === "remote" ? "" : " " + escape(target.version)) : "");
+}
 function running(sheet: Extract<DisplaySheet,{state:"running"}>) {
-  const names = ["index", "sandbox_ready", "sandbox_upload", "sandbox_exec", "runtime_bootstrap", "sandbox_network",
-    "install", "start", "initialize", "tools_list", "probe", "cleanup", "destroyed"];
-  const at = sheet.stages.at(-1);
-  const cursor = at ? names.indexOf(at.name) : 0;
-  const rows = names.map((stage, position) => {
-    const tick = sheet.stages.find(item => item.name === stage);
-    if (position < cursor && !tick) return "";
-    const current = position === cursor;
-    const row = stageRow(stageNames[stage], current ? Date.now()-Date.parse(sheet.startedAt) : tick?.ms,
-      current ? "now" : position > cursor ? "pending" : undefined);
-    return current ? row.replace('<span class="t">', '<span class="t" data-started="' + Date.parse(sheet.startedAt) + '">') : row;
-  });
-  return '<h1 class="sheet">Trial</h1><p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + '</p>' +
-    (sheet.need ? '<p class="facts">need: ' + escape(sheet.need) + "</p>" : "") +
+  const stage = (key: string) => sheet.stages.findLast(item => item.name === key)?.ms;
+  const marks: [string, number | undefined][] = [
+    ["Sandbox ready", stage("sandbox_ready")],
+    ["Guest runtime ready", stage("runtime_ready") ?? stage("sandbox_network")],
+    [sheet.target?.kind === "remote" ? "Endpoint reached" : "Package installed",
+      stage(sheet.target?.kind === "remote" ? "endpoint_reached" : "initialize")],
+    ["Server answered initialize", stage("tools_list")],
+    ["tools/list answered", stage("call_0") ?? stage("probe")],
+    ...sheet.calls.map((call, index): [string, number | undefined] => [
+      call.tool + " returned", stage("call_done_" + index),
+    ]),
+    ["Sandbox destroyed", stage("destroyed")],
+  ];
+  const cursor = marks.findIndex(([, elapsed]) => elapsed === undefined);
+  const rows = marks.map(([label, elapsed], i) => stageRow(label, i === cursor ?
+    Math.max(0, Date.now() - Date.parse(sheet.startedAt)) : elapsed,
+    i === cursor ? "now" : elapsed === undefined ? "pending" : undefined)
+      .replace(i === cursor ? '<span class="t">' : "$unused",
+        '<span class="t" data-started="' + Date.parse(sheet.startedAt) + '">'));
+  return '<h1 class="sheet">' + title(sheet.name, sheet.target) + '</h1>' +
+    '<p class="note">This takes about a minute. The page updates as each step finishes.</p>' +
     heading("Timeline") + '<ul class="stages">' + rows.join("") + "</ul>";
 }
 function decision(sheet: Extract<DisplaySheet,{state:"finished"}>) {
@@ -162,9 +180,11 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>) {
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
     '<button class="plain" type="submit" name="decision" value="reject">Reject</button></div></form>';
 }
-export async function renderTrialStart(candidateId: string, need?: string, github?: string) {
-  return template("sheet", { github: gitHub(github), content: '<section id="browser-trial" data-candidate="' + escape(candidateId) +
-    '" data-need="' + escape(need) + '"><h1 class="sheet">Trial</h1><p>Starting trial.</p></section>' });
+export async function renderTrialStart(offer: Offer, token: string, calls: TrialInput["calls"], github?: string) {
+  const pending = { id: "", state: "running" as const, name: offer.name, candidateId: offer.candidateId,
+    target: offer.target, need: offer.need, calls, startedAt: new Date().toISOString(), stages: [] };
+  return template("sheet", { github: gitHub(github), content: '<section id="browser-trial" data-offer="' +
+    escape(token) + '">' + running(pending) + "</section>" });
 }
 
 export function capFragment(sampleId?: string) {
@@ -207,9 +227,7 @@ export function sheetFragment(sheet: DisplaySheet) {
   }
   if (fetch) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
-  const targetDescription = sheet.target?.kind === "remote" ? "remote endpoint" :
-    sheet.target ? status(sheet) + " " + escape(sheet.target.version) : "";
-  const head = '<h1 class="sheet">' + escape(sheetName(sheet)) + (targetDescription ? ", trial of " + targetDescription : "") + '</h1>' +
+  const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
     " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
       ? ", " + sheet.providerFacts.vcpu + " vCPU " + (sheet.providerFacts.memoryMib / 1024) + " GiB" : "") +
@@ -231,13 +249,21 @@ export function sheetFragment(sheet: DisplaySheet) {
   }).join(""), "Time", "calls");
   const hosts = table(["Host", "During", "Connections"], (sheet.network.items ?? []).map(hit =>
     "<tr>" + cell("Host", escape(hit.host), "mono" + (hit.host === "gateway.pipeworx.io" && fetch ? " differs" : "")) +
-    cell("During", (hit.stages ?? []).map(stage => stageNames[stage] ?? stage).map(escape).join(" and ")) +
+    cell("During", andList([...new Set((hit.stages ?? []).map(stage => stage.startsWith("call_")
+      ? sheet.calls.items[Number(stage.slice(5))]?.tool ?? "Probe call"
+      : stageNames[stage] ?? stage))].map(escape))) +
     cell("Connections", String(hit.count), "num") + "</tr>").join(""), "Connections");
   const files = sheet.files.added === null ? "" : sheet.files.added.length
     ? '<pre class="quoted">' + escape(sheet.files.added.join("\n")) + "</pre>" : "<p>None.</p>";
   const timeline = [];
   if (sheet.timeline.readyMs !== undefined) timeline.push(stageRow("Sandbox ready", sheet.timeline.readyMs));
   const timings = sheet.timeline.measurementsMs;
+  if (sheet.target?.kind === "remote") {
+    const runtime = sheet.timeline.stages.find(stage => stage.name === "runtime_ready")?.ms;
+    const endpoint = sheet.timeline.stages.find(stage => stage.name === "endpoint_reached")?.ms;
+    if (runtime !== undefined) timeline.push(stageRow("Guest runtime ready", runtime));
+    if (endpoint !== undefined) timeline.push(stageRow("Endpoint reached", endpoint));
+  }
   const oldCommandStart = sheet.providerFacts?.execMs === undefined ? undefined :
     sheet.timeline.sandboxMs - sheet.providerFacts.execMs - (sheet.providerFacts.destroyMs ?? 0);
   let end = oldCommandStart ?? sheet.timeline.readyMs ?? 0;
@@ -250,14 +276,14 @@ export function sheetFragment(sheet: DisplaySheet) {
     end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(item => item.name === stage)?.ms ?? end) + timings[key]);
     timeline.push(stageRow(label, end));
   }
-  for (const item of sheet.calls.items) {
-    end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(stage => stage.name === "probe")?.ms ?? end) + item.ms);
+  for (const [index, item] of sheet.calls.items.entries()) {
+    end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(stage => (stage.name === "call_" + index || (index === 0 && stage.name === "probe")))?.ms ?? end) + item.ms);
     timeline.push(stageRow(item.tool + (item.status === "ok" ? " returned" : " finished"), end));
   }
   if (sheet.failure) timeline.push(stageRow(summary(sheet).text, Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
   if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.stages.findLast(stage => stage.name === "destroyed")?.ms ?? sheet.timeline.sandboxMs));
   const receipt = sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
-    (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature unverified by Wellknown") +
+    (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
     heading("Decision", "Approving pins this tool surface. A later recheck reports any change to it.") + decision(sheet) +
@@ -267,6 +293,6 @@ export function sheetFragment(sheet: DisplaySheet) {
     heading("Hosts contacted", sheet.network.method) + hosts +
     heading("Files", "Files present in the working directory after the run and absent before it. Package caches are excluded. Reads and files removed during the run are outside this view.") + files +
     heading("Timeline") + '<ul class="stages">' + timeline.join("") + "</ul>" +
-    heading("Receipt", "A signed record of this trial in the Wellknown receipt format.") + receipt;
+    (receipt ? heading("Receipt", "A signed record of this trial in the Wellknown receipt format.") + receipt : "");
   return content;
 }

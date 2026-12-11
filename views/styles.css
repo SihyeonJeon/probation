@@ -109,3 +109,5 @@ footer{margin:96px 0 0;padding:24px 0 48px;border-top:1px solid var(--line);font
 
 table.calls th:nth-child(1){width:40%}
 table.calls th:nth-child(2){width:48%}
+
+table.candidates td:last-child,table.candidates th:last-child{padding-left:24px;white-space:nowrap}

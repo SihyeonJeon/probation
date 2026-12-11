@@ -19,6 +19,19 @@ LIMIT = 512 * 1024
 FIELDS = ("description", "inputSchema", "outputSchema", "title", "annotations")
 SHARED = {"timingsMs": {}, "calls": [], "destinations": [], "networkEvents": []}
 CURRENT_STAGE = "sandbox_ready"
+TRACE_START = time.monotonic()
+TRACE_LOCK = threading.Lock()
+
+
+def traffic(host, connection, seen):
+    stage = CURRENT_STAGE
+    if connection is None or stage in seen:
+        return
+    seen.add(stage)
+    with TRACE_LOCK:
+        if len(SHARED["networkEvents"]) < 2500:
+            SHARED["networkEvents"].append({"host": host, "stage": stage, "connection": connection, "atMs": ms(TRACE_START)})
+
 
 
 class Failure(Exception):
@@ -53,9 +66,13 @@ class Proxy(socketserver.StreamRequestHandler):
             if not addresses or any(not ipaddress.ip_address(entry[4][0]).is_global for entry in addresses):
                 return
             stream = socket.create_connection((addresses[0][4][0], 443), timeout=8)
-            if len(SHARED["destinations"]) < 500:
-                SHARED["destinations"].append(hostname)
-                SHARED["networkEvents"].append({"host": hostname, "stage": CURRENT_STAGE})
+            connection = None
+            seen = set()
+            with TRACE_LOCK:
+                if len(SHARED["destinations"]) < 500:
+                    connection = len(SHARED["destinations"])
+                    SHARED["destinations"].append(hostname)
+            traffic(hostname, connection, seen)
             self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             self.wfile.flush()
             while True:
@@ -68,6 +85,8 @@ class Proxy(socketserver.StreamRequestHandler):
                         return
                     destination = stream if source is self.connection else self.connection
                     destination.sendall(data)
+                    if source is self.connection:
+                        traffic(hostname, connection, seen)
         except (OSError, ValueError):
             return
         finally:
@@ -127,6 +146,10 @@ class Remote:
         if self.url.query:
             path += "?" + self.url.query
         try:
+            if body.get("id") == 1:
+                client.connect()
+                stage_event("endpoint_reached")
+                stage_event("initialize")
             client.request("POST", path, json.dumps(body), headers)
             response = client.getresponse()
             if not 200 <= response.status < 300:
@@ -258,6 +281,7 @@ def trial(config):
                 directory.chmod(0o700)
             identity = {"user": nobody.pw_uid, "group": nobody.pw_gid, "extra_groups": []}
         if target["kind"] == "remote":
+            stage_event("runtime_ready")
             client = Remote(target["url"], proxy)
         else:
             if target["kind"] == "npm":
@@ -315,9 +339,11 @@ def trial(config):
         if config["calls"]:
             stage_event(stage)
             expected = config.get("expectedTools")
-            if not isinstance(expected, list) or comparable(tools) != comparable(expected):
+            if not config.get("preset") and (not isinstance(expected, list) or comparable(tools) != comparable(expected)):
                 raise Failure("surface_mismatch")
             for number, call in enumerate(config["calls"], 10):
+                stage = "call_" + str(number - 10)
+                stage_event(stage)
                 started = time.monotonic()
                 item = {"tool": call["tool"], "status": "tool_missing"}
                 if any(tool["name"] == call["tool"] for tool in tools):
@@ -334,6 +360,7 @@ def trial(config):
                         item["status"] = error.code if isinstance(error, Failure) else "call_failed"
                 item["ms"] = ms(started)
                 result["calls"].append(item)
+                stage_event("call_done_" + str(number - 10))
     except (Failure, OSError, ValueError, subprocess.TimeoutExpired) as error:
         code = error.code if isinstance(error, Failure) else "deadline" if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else "command_unavailable" if isinstance(error, FileNotFoundError) else "probe_failed"
         result["failure"] = {"stage": stage, "code": code}

@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { trialOffers } from "./offer.ts";
 import { Core, ServiceError } from "./core.ts";
 import { findInput, id as candidateId, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
 import { browserScript, capFragment, findFragment, renderFind, renderHome, renderSheet, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
@@ -86,7 +87,7 @@ async function mcp(core: Core, request: IncomingMessage, response: ServerRespons
   await transport.handleRequest(request, response, request.method === "POST" ? await body(request) : undefined);
 }
 export type Settings = {
-  publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; publicTrials?: Set<string>;
+  publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; offerSecret?: string;
   publicProbes?: Record<string, z.infer<typeof trialInput>["calls"]>; publicHosts?: Record<string,string[]>; hourlyCap?: number;
   claimDemo?: () => Promise<(() => Promise<void>) | null>; github?: string; cronKey?: string; warm?: () => Promise<unknown>;
 };
@@ -103,6 +104,7 @@ function stream(response: ServerResponse) {
 }
 export function handler(core: Core, settings: Settings) {
   const starts: number[] = [];
+  const offers = trialOffers(settings.offerSecret ?? randomBytes(32).toString("hex"));
   return async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", settings.publicUrl);
@@ -127,9 +129,9 @@ export function handler(core: Core, settings: Settings) {
         if (path === "/find") return page(response, await renderFind(input.need, settings.github));
         if (url.searchParams.get("stream") !== "1") return json(response, 200, await core.find(input.need, input.limit));
         const sendUpdate = stream(response);
-        const canTrial = (id: string) => trialAllowed || settings.publicTrials?.has(id) === true;
-        const finished = await core.find(input.need, input.limit, data => sendUpdate({ html: findFragment(input.need, data, canTrial) }));
-        sendUpdate({ html: findFragment(input.need, finished, canTrial) });
+        const offerToken = offers.sign;
+        const finished = await core.find(input.need, input.limit, data => sendUpdate({ html: findFragment(input.need, data, offerToken) }));
+        sendUpdate({ html: findFragment(input.need, finished, offerToken) });
         return response.end();
       }
       if (post && path === "/api/trials") {
@@ -138,31 +140,32 @@ export function handler(core: Core, settings: Settings) {
       }
       if (get && path === "/trial") {
         const id = candidateId.parse(url.searchParams.get("candidate"));
-        if (!trialAllowed && !settings.publicTrials?.has(id)) {
-          if (settings.trialKey) response.setHeader("WWW-Authenticate", 'Basic realm="Trial access"');
-          throw new ServiceError(401, "A trial token is required.");
-        }
-        return page(response, await renderTrialStart(id, url.searchParams.get("need") ?? undefined, settings.github));
+        const token = url.searchParams.get("offer");
+        const offer = offers.read(token);
+        if (!offer || offer.candidateId !== id) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
+        return page(response, await renderTrialStart(offer, token!, settings.publicProbes?.[id] ?? [], settings.github));
       }
       if (post && path === "/api/demo") {
-        const input = trialInput.pick({ candidateId: true, need: true }).parse(await body(request));
-        if (!trialAllowed && !settings.publicTrials?.has(input.candidateId)) throw new ServiceError(401, "A trial token is required.");
-        const calls = !trialAllowed ? (settings.publicProbes?.[input.candidateId] ?? []) : [];
-        const extraHosts = !trialAllowed && calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
+        const payload = z.object({ offer: z.string() }).parse(await body(request));
+        const offer = offers.read(payload.offer);
+        if (!offer) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
+        const input = { candidateId: offer.candidateId, need: offer.need, target: offer.target };
+        const calls = settings.publicProbes?.[input.candidateId] ?? [];
+        const extraHosts = calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
         const sendUpdate = stream(response);
         const now = Date.now();
         while (starts.length && starts[0] <= now - 3600000) starts.shift();
         let release: (() => Promise<void>) | undefined;
         try {
-          if (!trialAllowed && settings.claimDemo) {
+          if (settings.claimDemo) {
             const claimed = await settings.claimDemo();
             if (!claimed) throw new ServiceError(429, "Trial limit reached.");
             release = claimed;
           }
-          if (!trialAllowed && !settings.claimDemo && starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
+          if (!settings.claimDemo && starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
           const { execution } = core.begin(trialInput.parse({ ...input, calls, extraHosts }), false,
-            pending => sendUpdate({ html: sheetFragment(pending) }), !trialAllowed);
-          if (!trialAllowed && !settings.claimDemo) starts.push(now);
+            pending => sendUpdate({ html: sheetFragment(pending) }), calls.length > 0, offer);
+          if (!settings.claimDemo) starts.push(now);
           const sheet = await execution;
           sendUpdate({ html: sheetFragment({ ...sheet, decision: null }), url: "/t/" + sheet.id });
         } catch (error) {
