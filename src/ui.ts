@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { SERVICE_NAME, destinations } from "./model.ts";
+import { SERVICE_NAME, destinations, difference } from "./model.ts";
 import type { Offer } from "./offer.ts";
 import type { TrialInput, Target } from "./model.ts";
-import type { Core, Decision, Sheet } from "./core.ts";
+import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
+type ReviewDisplay = { canReview?: boolean; recorded?: boolean; recheck?: Recheck | null };
 const name = SERVICE_NAME[0].toUpperCase() + SERVICE_NAME.slice(1);
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g,
   symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[symbol]!);
@@ -171,16 +172,39 @@ function running(sheet: Extract<DisplaySheet,{state:"running"}>) {
     '<p class="note">This takes about a minute. The page updates as each step finishes.</p>' +
     heading("Timeline") + '<ul class="stages">' + rows.join("") + "</ul>";
 }
-function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, canReview: boolean) {
+function recheckLine(pinned: Sheet, result?: Recheck | null) {
+  if (!result) return "";
+  const { trial, state } = result;
+  if (state === "unavailable" || !trial.surface) {
+    return '<p class="how"><span class="differs">Recheck did not finish.</span> ' +
+      escape(trial.failure ? summary(trial).text : "The server did not return a tool surface.") + "</p>";
+  }
+  const timing = "Rechecked on " + utc(trial.finishedAt) + " in " + seconds(trial.timeline.elapsedMs) + ".";
+  const updated = trial.surface.untrustedData.tools;
+  if (state === "matches") {
+    return '<p class="how"><span class="agrees">Still matches.</span> ' + timing +
+      " The sandbox offered the same " + updated.length + (updated.length === 1 ? " tool" : " tools") + " as the pinned surface.</p>";
+  }
+  const diff = difference(pinned.surface?.untrustedData.tools ?? [], updated);
+  const clauses = [["Added", diff.trialOnly], ["Removed", diff.indexedOnly], ["Changed", diff.changed.map(tool => tool.name)]] as const;
+  const changes = clauses.filter(([, names]) => names.length).map(([label, names]) =>
+    " " + label + ": " + names.map(quote).join(", ") + ".").join("");
+  return '<p class="how"><span class="differs">Changed since approval.</span> ' + timing + changes + "</p>";
+}
+
+function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewDisplay) {
+  if (!sheet.surface) return '<p class="s">This trial has no tool surface to approve.</p>';
   const value: Decision | null = sheet.decision;
   if (value) {
     return '<p class="decided">' + (value.decision === "approve" ? "Approved" : "Rejected") +
       " through the review page on " + utc(value.at) + "." + (value.hash ? " Pinned surface " + hashShort(value.hash) + "." : "") +
       "</p>" + (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "") +
-      (canReview && value.decision === "approve" ? '<form data-recheck method="post" action="/api/trials/' + attr(sheet.id) +
+      recheckLine(sheet, view.recheck) +
+      (view.canReview && value.decision === "approve" ? '<form data-recheck method="post" action="/api/trials/' + attr(sheet.id) +
         '/recheck?stream=1"><button class="plain" type="submit">Recheck now</button></form>' : "");
   }
-  if (!canReview) return '<p class="s">The person who started this trial decides it.</p>';
+  if (view.recorded) return '<p class="s">This is a recorded run. Start a trial from <a href="/">the home page</a> to decide one yourself.</p>';
+  if (!view.canReview) return '<p class="s">The person who started this trial decides it.</p>';
   return '<form class="decision" method="post" action="/api/trials/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
     (sheet.surface && !sheet.failure && sheet.cleanup === "destroyed" ?
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
@@ -197,10 +221,10 @@ export function capFragment(sampleId?: string) {
   return '<h1 class="sheet">Trial</h1><p>The trial limit has been reached.' +
     (sampleId ? ' <a href="/t/' + attr(sampleId) + '">Open the finished trial</a>.' : "") + "</p>";
 }
-export async function renderSheet(sheet: DisplaySheet, github?: string, canReview = false) {
-  return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, canReview) });
+export async function renderSheet(sheet: DisplaySheet, github?: string, view: ReviewDisplay = {}) {
+  return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, view) });
 }
-export function sheetFragment(sheet: DisplaySheet, canReview = false) {
+export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   if (sheet.state === "running") return running(sheet);
   const observed = sheet.index.observation;
   const indexed = observed?.untrustedData.tools ?? [];
@@ -292,7 +316,8 @@ export function sheetFragment(sheet: DisplaySheet, canReview = false) {
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
-    heading("Decision", "Approving pins this tool surface. A later recheck reports any change to it.") + decision(sheet, canReview) +
+    '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +
+    decision(sheet, view) +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +

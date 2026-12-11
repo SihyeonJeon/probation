@@ -52,13 +52,19 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
   const store = new FileStore(dir);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   let starts = 0;
+  let returnedTools = [current];
+  let failsInitialize = false;
   const sandbox: Sandbox = {
     name: "Test sandbox",
-    async run(request, progress) {
+    async run(request, progress): ReturnType<Sandbox["run"]> {
       starts++;
       progress?.("sandbox_ready", 1);
+      if (failsInitialize) {
+        return { probe: { failure: { stage: "initialize", code: "authentication_required", status: 401 }, calls: [], timingsMs: {} },
+          ms: 4, cleanup: "destroyed", networkMethod: "Test data." };
+      }
       return {
-        probe: { tools: [current], calls: request.calls.map(call => ({
+        probe: { tools: returnedTools, calls: request.calls.map(call => ({
           tool: call.tool, status: "ok", ms: 3, untrustedData: { content: [{ text: bad }] },
         })), timingsMs: { initialize: 2, toolsList: 3 }, files: [] },
         ms: 4, cleanup: "destroyed", networkMethod: "Test data.", network: [{ host: "example.com", count: 1 }],
@@ -113,6 +119,25 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(recheck.state, "matches");
     assert.equal(recheck.indexChangesSinceApproval?.length, 1);
     assert.equal(starts, 3);
+    const matching = await (await fetch(path)).text();
+    assert.match(matching, /<h2 id="decision">Decision<\/h2>/);
+    assert.match(matching, /Still matches\..*The sandbox offered the same 1 tool as the pinned surface\./);
+    returnedTools = [older, { ...current, name: "<added>" }];
+    const changed = await core.recheck(probe.id);
+    assert.equal(changed.state, "changed");
+    assert.equal((await core.getRecheck(probe.id))?.trial.id, changed.trial.id);
+    const changedSheet = await (await fetch(path)).text();
+    assert.match(changedSheet, /Changed since approval\..*Added: <span class="quoted">&lt;added&gt;<\/span>\. Changed: <span class="quoted">read<\/span>\./);
+    assert.doesNotMatch(changedSheet, /Still matches\.|Removed:/);
+    failsInitialize = true;
+    const failed = await core.recheck(probe.id);
+    assert.equal(failed.state, "unavailable");
+    assert.match(await (await fetch(path)).text(), /Recheck did not finish\.<\/span> Server answered 401 at initialize\./);
+    const failedSheet = await (await fetch(base + "/t/" + failed.trial.id)).text();
+    assert.match(failedSheet, /This trial has no tool surface to approve\./);
+    assert.doesNotMatch(failedSheet, /Approving pins this tool surface|form class="decision"/);
+    failsInitialize = false;
+    returnedTools = [current];
     const offer = trialOffers("test-offer").sign({ candidateId, target, name: "Example", need: "read text" });
     const demo = () => fetch(base + "/api/demo", {
       method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ offer }),
@@ -145,7 +170,10 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     const browserRecheck = base + "/api/trials/" + id + "/recheck?stream=1";
     assert.equal((await fetch(browserRecheck, { method: "POST" })).status, 401);
     const checked = await (await fetch(browserRecheck, { method: "POST", headers: visitor })).text();
-    assert.ok(checked.includes('"state":"matches"'));
+    const finalRecheck = checked.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).at(-1);
+    assert.equal(finalRecheck.recheck.state, "matches");
+    assert.equal(finalRecheck.url, "/t/" + id + "#decision");
+    assert.match(finalRecheck.html, /Still matches\..*The sandbox offered the same 1 tool/);
     const anonymousFind = await (await fetch(base + "/api/find?need=read+text&stream=1")).text();
     assert.ok(anonymousFind.includes("Run a trial") && anonymousFind.includes("candidates"));
     const forged = await fetch(base + "/api/demo", {
@@ -154,7 +182,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(forged.status,400);
     const capped = await (await demo()).text();
     assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
-    assert.equal(starts, 5);
+    assert.equal(starts, 7);
     const homepage = await (await fetch(base + "/")).text();
     assert.ok(homepage.includes('href="/#trials"') && homepage.includes('id="agent"'));
     assert.ok(homepage.includes('href="https://github.com/example"'));

@@ -26,7 +26,8 @@ export class FileStore implements EvidenceStore {
     const temp = join(this.root, randomUUID() + ".tmp");
     try {
       await writeFile(temp, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
-      await link(temp, path);
+      if (kind === "recheck") await rename(temp, path);
+      else await link(temp, path);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;

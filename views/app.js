@@ -58,7 +58,13 @@ sheet?.addEventListener("submit", async event => {
   const timer = stageClock(sheet);
   try {
     const response = await fetch(form.action, { method: "POST" });
-    await consume(response, frame => { sheet.innerHTML = frame.html; });
+    await consume(response, frame => {
+      sheet.innerHTML = frame.html;
+      if (frame.url) {
+        location.assign(frame.url);
+        document.getElementById("decision")?.scrollIntoView();
+      }
+    });
   } catch {
     location.reload();
   } finally {

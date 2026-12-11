@@ -9,10 +9,13 @@ export class RuntimeStore extends FileStore {
   private readonly cache = getCache({ namespace: "probation-v1" });
 
   override async get<T>(kind: Kind, id: string): Promise<T | null> {
-    const local = await super.get<T>(kind, id);
-    if (local !== null) return local;
+    if (kind !== "recheck") {
+      const local = await super.get<T>(kind, id);
+      if (local !== null) return local;
+    }
     const value = await this.cache.get(kind + "-" + id);
-    return typeof value === "string" ? JSON.parse(gunzipSync(Buffer.from(value, "base64")).toString("utf8")) as T : null;
+    return typeof value === "string" ? JSON.parse(gunzipSync(Buffer.from(value, "base64")).toString("utf8")) as T
+      : kind === "recheck" ? super.get<T>(kind, id) : null;
   }
 
   override async put(kind: Kind, id: string, value: unknown) {

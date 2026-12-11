@@ -198,7 +198,7 @@ export function handler(core: Core, settings: Settings) {
           sendUpdate = stream(response);
           sendUpdate({ html: sheetFragment(pending) });
           const sheet = await execution;
-          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, visitor || reviewerAllowed), url: "/t/" + sheet.id });
+          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, { canReview: visitor || reviewerAllowed }), url: "/t/" + sheet.id });
         } catch (error) {
           (sendUpdate ?? stream(response))({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
         } finally {
@@ -211,7 +211,8 @@ export function handler(core: Core, settings: Settings) {
         const id = sheetId.parse(match[1]);
         const action = match[2];
         const visitorAllowed = reviewCookies.allows(request, id);
-        const canReview = (reviewerAllowed || visitorAllowed) && !core.archived(id);
+        const recorded = core.archived(id);
+        const canReview = (reviewerAllowed || visitorAllowed) && !recorded;
         if (get && action === "/decision") return json(response, 200, await core.decision(id));
         if (get && action === "/recheck") {
           const result = await core.getRecheck(id);
@@ -240,9 +241,10 @@ export function handler(core: Core, settings: Settings) {
             try {
               if (visitorAllowed && !reviewerAllowed && !trialAllowed) release = await claimDemo();
               const recheck = await core.recheck(id, pending => sendUpdate({ html: sheetFragment(pending) }));
-              sendUpdate({ html: sheetFragment(sheet, canReview), recheck });
+              sendUpdate({ html: sheetFragment(sheet, { canReview, recheck }), recheck, url: "/t/" + id + "#decision" });
             } catch (error) {
-              sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) : sheetFragment(sheet, canReview),
+              sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) :
+                sheetFragment(sheet, { canReview, recheck: await core.getRecheck(id).catch(() => null) }),
                 error: message(error).message });
             } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
             return response.end();
@@ -255,7 +257,9 @@ export function handler(core: Core, settings: Settings) {
           if (!sheet) throw new ServiceError(404, "Trial not found.");
           if (path.startsWith("/api/") || action === ".json") return json(response, 200, sheet);
           if (sheet.state === "running") response.setHeader("Refresh", "2");
-          return page(response, await renderSheet(sheet, settings.github, canReview));
+          const recheck = sheet.state === "finished" && sheet.decision?.decision === "approve"
+            ? await core.getRecheck(id) : null;
+          return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck }));
         }
       }
       throw new ServiceError(404, "Page not found.");

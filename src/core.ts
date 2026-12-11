@@ -16,6 +16,7 @@ type Options = {
   receiptKey?: KeyObject; receiptRequester?: string; submitReceipts?: boolean;
 };
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
+export type Recheck = Awaited<ReturnType<Core["recheck"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string };
 export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
   stages: { name: string; ms: number }[] };
@@ -71,7 +72,7 @@ export class Core {
     return value;
   }
   async getRecheck(id: string) {
-    return this.options.store.get<Awaited<ReturnType<Core["recheck"]>>>("recheck", id);
+    return this.options.store.get<Recheck>("recheck", id);
   }
   async recheck(id: string, update?: (pending: Pending) => void) {
     const pinned = await this.options.store.get<Sheet>("sheet", id);
@@ -86,7 +87,8 @@ export class Core {
     const trial = await execution;
     const result = {
       trial, approvedHash: decision.hash,
-      state: trial.surface ? (trial.surface.hash === decision.hash ? "matches" as const : "changed" as const) : "unavailable" as const,
+      state: trial.surface && !trial.failure
+        ? (trial.surface.hash === decision.hash ? "matches" as const : "changed" as const) : "unavailable" as const,
       indexChangesSinceApproval: trial.index.changeEvents?.filter(item => typeof item.at === "string" && item.at > decision.at) ?? null,
       historyLimit: "Wellknown returns at most the 500 most recent surface-change events.",
     };
