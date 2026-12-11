@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, link, unlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile, link, unlink, readdir, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sheetId } from "./model.ts";
@@ -28,6 +28,18 @@ export class FileStore {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+  }
+  async recent<T>(limit = 6) {
+    const files = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    const sheets = await Promise.all(files.flatMap(file => {
+      const id = file.startsWith("sheet-") && file.endsWith(".json") ? file.slice(6, -5) : "";
+      return sheetId.safeParse(id).success ? [stat(join(this.root, file)).then(info => ({ id, time: info.mtimeMs }))] : [];
+    }));
+    return (await Promise.all(sheets.sort((a,b) => b.time-a.time).slice(0, limit)
+      .map(sheet => this.get<T>("sheet", sheet.id)))).flatMap(sheet => sheet === null ? [] : [sheet as NonNullable<T>]);
   }
   private path(kind: string, key: string) {
     return join(this.root, kind + "-" + sheetId.parse(key) + ".json");

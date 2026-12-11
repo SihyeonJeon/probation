@@ -1,0 +1,21 @@
+#!/bin/sh
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin LANG=C.UTF-8
+mount -t proc -o hidepid=2 proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+ln -s /usr/lib/modules /lib/modules
+modprobe virtio_net
+modprobe virtio_blk
+ip link set lo up
+ip link set eth0 up
+ip address add 10.0.2.15/24 dev eth0
+mkdir -p /tmp/trial
+chmod 1777 /tmp
+chown nobody:nobody /tmp/trial
+size=$(sed -n 's/^.* trials_size=\([0-9]*\).*$/\1/p' /proc/cmdline)
+head -c "$size" /dev/vda > /trial.json
+python3 -c 'import json; p=json.load(open("/trial.json")); print("\n".join(f"{ip} {h}" for h,ip in p["guestHosts"].items()))' >> /etc/hosts
+cd /tmp/trial || exit 1
+echo READY
+su -s /bin/sh nobody -c 'ulimit -f 4096; env -i PATH=/usr/bin:/usr/sbin:/bin:/sbin LANG=C.UTF-8 timeout -k 2 100 python3 /probe.py /trial.json'
+poweroff -f

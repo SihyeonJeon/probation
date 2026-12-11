@@ -21,7 +21,7 @@ export const target = z.discriminatedUnion("kind", [
 ]);
 export const findInput = z.object({ need: z.string().trim().min(2).max(400), limit: z.number().int().min(1).max(6).default(4) });
 export const trialInput = z.object({
-  candidateId: id, target: target.optional(), extraHosts: z.array(host).max(8).default([]),
+  candidateId: id, need: z.string().trim().max(400).optional(), target: target.optional(), extraHosts: z.array(host).max(8).default([]),
   calls: z.array(z.object({ tool: z.string().min(1).max(160), arguments: z.record(z.string(), z.unknown()) })).max(4).default([]),
   expectedHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });

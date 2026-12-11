@@ -84,13 +84,14 @@ export class IndexClient {
     const hits = fallback ? selected.value?.results : selected.value?.candidates;
     const rows = (Array.isArray(hits) ? hits : []).filter(hit => id.safeParse(hit?.id).success).slice(0, limit);
     return {
-      state: "ok", method: fallback ? "search" : "resolve", timeMs,
+      state: "ok", method: fallback ? "search" : "resolve", timeMs, total: selected.value?.total ?? null,
       candidates: await Promise.all(rows.map(async row => {
         const detail = await this.details(row.id);
         return {
           id: row.id, handle: row.handle, untrustedData: { name: row.name, summary: row.summary, declared: detail.record?.declared },
           status: detail.status?.status ?? row.status, reliability30d: detail.status?.reliability ?? null,
           observedSurface: detail.observed === undefined ? null : detail.observed !== null,
+          observedToolCount: detail.observed?.tools.length ?? null,
           toolSurfaceChanges: detail.events?.length ?? null,
           authenticationBoundary: authBoundary(detail), targets: targets(detail, row), unavailable: detail.unavailable,
         };

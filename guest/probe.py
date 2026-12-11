@@ -231,7 +231,7 @@ def trial(config):
                 stage = "install"
                 emit("STAGE", stage)
                 started = time.monotonic()
-                install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", spec],
+                install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", "--package-lock=false", spec],
                                          env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45)
                 result["timingsMs"]["install"] = ms(started)
                 if install.returncode:
@@ -314,7 +314,7 @@ def trial(config):
             result["diagnostic"] = diagnostic
         log.close()
         result["files"] = sorted(inventory(work) - before)[:100]
-        result["destinations"] = sorted(set(result["destinations"]))
+        result["destinations"] = sorted(result["destinations"])[:500]
     return result
 
 
