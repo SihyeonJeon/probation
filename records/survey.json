@@ -1,0 +1,2310 @@
+{
+  "sample": {
+    "count": 180,
+    "date": "2026-12-12",
+    "drawnAt": "2026-12-12T04:50:34.780Z",
+    "needs": [
+      "fetch a web page as markdown",
+      "search the web",
+      "get the weather forecast",
+      "read text from a PDF",
+      "get the current time in a timezone",
+      "look up an address on a map",
+      "translate text between languages",
+      "search GitHub issues",
+      "query a PostgreSQL database",
+      "list files in a directory",
+      "search email",
+      "list calendar events",
+      "read a spreadsheet",
+      "convert currencies",
+      "look up a domain name",
+      "read an RSS feed"
+    ],
+    "eligibleRecords": 435,
+    "selectedLimit": 180,
+    "queryLimit": 40,
+    "order": "Round robin across queries by relevance rank, deduplicated by record ID.",
+    "eligibility": "Live MCP server hit with an npm target or a query-free public HTTPS target in the search response. npm preferred.",
+    "startedAt": "2026-12-12T04:50:34.785Z",
+    "finishedAt": "2026-12-12T05:40:23.241Z",
+    "targets": {
+      "remote": 134,
+      "npm": 46
+    }
+  },
+  "metrics": [
+    {
+      "key": "initialize",
+      "result": "Reached initialize",
+      "numerator": 153,
+      "denominator": 180
+    },
+    {
+      "key": "listed",
+      "result": "Answered tools/list without credentials",
+      "numerator": 96,
+      "denominator": 180
+    },
+    {
+      "key": "auth",
+      "result": "Returned HTTP 401 or 403 at initialize or tools/list",
+      "numerator": 49,
+      "denominator": 180
+    },
+    {
+      "key": "auth_initialize",
+      "result": "Returned HTTP 401 or 403 at initialize",
+      "numerator": 49,
+      "denominator": 180
+    },
+    {
+      "key": "auth_tools_list",
+      "result": "Returned HTTP 401 or 403 at tools/list",
+      "numerator": 0,
+      "denominator": 180
+    },
+    {
+      "key": "other",
+      "result": "Failed for another reason",
+      "numerator": 35,
+      "denominator": 180
+    },
+    {
+      "key": "other_install",
+      "result": "Other failure at package install",
+      "numerator": 27,
+      "denominator": 180
+    },
+    {
+      "key": "other_initialize",
+      "result": "Other failure at initialize",
+      "numerator": 7,
+      "denominator": 180
+    },
+    {
+      "key": "other_tools_list",
+      "result": "Other failure at tools/list",
+      "numerator": 1,
+      "denominator": 180
+    },
+    {
+      "key": "comparable",
+      "result": "Listed tools and had a Wellknown tool surface",
+      "numerator": 84,
+      "denominator": 96
+    },
+    {
+      "key": "identical",
+      "result": "Matched the indexed tool surface",
+      "numerator": 71,
+      "denominator": 84
+    },
+    {
+      "key": "different",
+      "result": "Differed from the indexed tool surface",
+      "numerator": 13,
+      "denominator": 84
+    },
+    {
+      "key": "index_only",
+      "result": "Differing surfaces with index-only tools (61 tool names across trials)",
+      "numerator": 10,
+      "denominator": 13
+    },
+    {
+      "key": "sandbox_only",
+      "result": "Differing surfaces with sandbox-only tools (5 tool names across trials)",
+      "numerator": 3,
+      "denominator": 13
+    },
+    {
+      "key": "npm_egress",
+      "result": "npm trials that contacted a host beyond the npm registry during initialize or tools/list",
+      "numerator": 0,
+      "denominator": 46
+    },
+    {
+      "key": "npm_no_phase_log",
+      "result": "npm trials with no logged host in either phase",
+      "numerator": 46,
+      "denominator": 46
+    }
+  ],
+  "timing": {
+    "trialMedianMs": 52574.5,
+    "sandboxMedianMs": 48768.5,
+    "trialMedianByKindMs": {
+      "remote": 52079.5,
+      "npm": 58640.5
+    }
+  },
+  "usage": {
+    "vcpuHoursFromProviderTimestamps": 3.8139,
+    "trialsWithProviderTimestamps": 180,
+    "wellknownRequests": 736,
+    "peakWellknownRequestsPerMinute": 36
+  },
+  "trials": [
+    {
+      "id": "ag_g9cq6kpyfqs2",
+      "name": "PacketStream",
+      "handle": "packetstream",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "api.packetstream.io"
+      ]
+    },
+    {
+      "id": "ag_xsrcmqgtqzms",
+      "name": "Olostep MCP Server",
+      "handle": "olostep-olostep-mcp-server",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_a3kkqgdf69zd",
+      "name": "Weather Forecast — MCPGrid",
+      "handle": "weather-forecast-mcpgrid",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "weather.mcpgrid.io"
+      ]
+    },
+    {
+      "id": "ag_2uehhd8k37z3",
+      "name": "Current Date/Time Tool",
+      "handle": "current-date-time-tool",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "apished.com"
+      ]
+    },
+    {
+      "id": "ag_pyh6ku4kbftx",
+      "name": "MAC Address Lookup",
+      "handle": "mac-address-lookup",
+      "kind": "remote",
+      "outcome": "Failed at initialize (HTTP 400)",
+      "indexTools": 1,
+      "sandboxTools": null,
+      "hosts": [
+        "mac.jasontally.com"
+      ]
+    },
+    {
+      "id": "ag_u954a4qyvsry",
+      "name": "AI-Translators",
+      "handle": "ai-translators",
+      "kind": "remote",
+      "outcome": "Failed at initialize (HTTP 530)",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "www.ai-translators.com"
+      ]
+    },
+    {
+      "id": "ag_fpcx8znepkuk",
+      "name": "github-audit-mcp",
+      "handle": "github-audit-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "github-audit-72343955726.us-central1.run.app"
+      ]
+    },
+    {
+      "id": "ag_k6sbpk23eewm",
+      "name": "PlainQuery | MCP DB Agent",
+      "handle": "plainquery-mcp-db-agent",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "plainquery.in"
+      ]
+    },
+    {
+      "id": "ag_gzf7q7cqcq83",
+      "name": "directory",
+      "handle": "directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "api.anots.com"
+      ]
+    },
+    {
+      "id": "ag_csrkftcunqvv",
+      "name": "HubVibe: Pay-per-Call Agent Tools: Web Search, Email Verify, KYC Screening, Stocks, Crypto, News",
+      "handle": "hubvibe-site-audits",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 75,
+      "sandboxTools": 75,
+      "hosts": [
+        "hubvibe-io.com"
+      ]
+    },
+    {
+      "id": "ag_suue2rh3hnyb",
+      "name": "outlook-calendar",
+      "handle": "outlook-calendar",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "outlook-calendar.mintmcp.com"
+      ]
+    },
+    {
+      "id": "ag_edwjpnvf96hq",
+      "name": "UK Data: Spreadsheets and PDFs",
+      "handle": "uk-data-spreadsheets-and-pdfs",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "ukdata.reliness.co.uk"
+      ]
+    },
+    {
+      "id": "ag_p7ywmss57cw9",
+      "name": "toolalize-mcp",
+      "handle": "toolalize-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "toolalize.com"
+      ]
+    },
+    {
+      "id": "ag_j4edm4e9uux8",
+      "name": "FetchMCP API",
+      "handle": "fetchmcp-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "fetchmcp.net"
+      ]
+    },
+    {
+      "id": "ag_3xgjedcxrp74",
+      "name": "Exa MCP Server",
+      "handle": "exa",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 2,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_btjs35j9xp36",
+      "name": "Weather Forecast MCP",
+      "handle": "weather-forecast-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "mcp.pianam.cn"
+      ]
+    },
+    {
+      "id": "ag_q5ekfke2s8sc",
+      "name": "Faceabot PDF text extractor",
+      "handle": "faceabot-pdf-text-extractor",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "pdf.faceabot.com"
+      ]
+    },
+    {
+      "id": "ag_hkxwgrbuykt4",
+      "name": "Timezone",
+      "handle": "timezone",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 9,
+      "sandboxTools": 4,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_h4dx35tvccph",
+      "name": "Faceabot Translate",
+      "handle": "faceabot-translate",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "faceabot.com"
+      ]
+    },
+    {
+      "id": "ag_767b52kxvxbq",
+      "name": "github-mcp-server",
+      "handle": "com-thenextgennexus-github-mcp-server",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": 4,
+      "sandboxTools": null,
+      "hosts": [
+        "nexgendata-mcp-proxy.steve-corbeil.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_gm633vecwndn",
+      "name": "postgres",
+      "handle": "ai-waystation-postgres",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "waystation.ai"
+      ]
+    },
+    {
+      "id": "ag_hf9kqg6tvvs9",
+      "name": "mcp.film directory",
+      "handle": "mcp-film-directory",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 16,
+      "sandboxTools": 16,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_7r9zhmup74hr",
+      "name": "Mailbox MCP",
+      "handle": "mailbox-mcp",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.mailbox-mcp.com"
+      ]
+    },
+    {
+      "id": "ag_ufxd4krmcb6h",
+      "name": "gcal",
+      "handle": "gcal",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "gcal.mintmcp.com"
+      ]
+    },
+    {
+      "id": "ag_3tgc8u249d8h",
+      "name": "Google Sheets MCP Server",
+      "handle": "google-sheets-mcp-server",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "oldjard--google-sheets-mcp.apify.actor"
+      ]
+    },
+    {
+      "id": "ag_dp5mjk85n9ke",
+      "name": "Elvesora Domain Lookup",
+      "handle": "elvesora-domain-lookup",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "prospecting.elvesora.com"
+      ]
+    },
+    {
+      "id": "ag_42trsq53a7yn",
+      "name": "fetch-extract",
+      "handle": "fetch-extract",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "apim-agentforge-6lfm33.azure-api.net"
+      ]
+    },
+    {
+      "id": "ag_fs7jvhvd64xv",
+      "name": "You.com Web Access & AI",
+      "handle": "you-com-web-access-ai",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_9n2ae4dpgm2y",
+      "name": "Weather Forecast for AI Agents",
+      "handle": "weather-forecast-for-ai-agents",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "emttn--weather-forecast.apify.actor"
+      ]
+    },
+    {
+      "id": "ag_2fuucnzaa4c4",
+      "name": "AgentWork Web Evidence",
+      "handle": "agentwork-web-evidence",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 14,
+      "sandboxTools": 14,
+      "hosts": [
+        "api.agentwork.run"
+      ]
+    },
+    {
+      "id": "ag_hpueds3qgmmx",
+      "name": "Timezone Instant Checker",
+      "handle": "timezone-instant-checker",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "timezone-instant-checker.fmf-x402.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_mvypzjrb393w",
+      "name": "Waafir Translate",
+      "handle": "waafir-translate",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "app.waafir.io"
+      ]
+    },
+    {
+      "id": "ag_e958eyrgq9xp",
+      "name": "GitHub",
+      "handle": "github-mcp",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.githubcopilot.com"
+      ]
+    },
+    {
+      "id": "ag_h8kd2tvzcf8q",
+      "name": "DIVZ PostgreSQL",
+      "handle": "divz-postgresql",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_bmcgbmv8xa2m",
+      "name": "directory",
+      "handle": "com-submitmap-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 11,
+      "sandboxTools": 11,
+      "hosts": [
+        "submitmap.com"
+      ]
+    },
+    {
+      "id": "ag_99yu6yp4ghrh",
+      "name": "Email Got Simplified",
+      "handle": "email-got-simplified",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.gotsimplified.com"
+      ]
+    },
+    {
+      "id": "ag_xj4tbp9ru633",
+      "name": "Any.do MCP server",
+      "handle": "any-do",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.any.do"
+      ]
+    },
+    {
+      "id": "ag_w4rsjbvz5s32",
+      "name": "sk33p spreadsheet engine",
+      "handle": "sk33p-spreadsheet-engine",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 8,
+      "sandboxTools": 8,
+      "hosts": [
+        "sk33p.pwa.pit.world"
+      ]
+    },
+    {
+      "id": "ag_3g7yhc7aq5js",
+      "name": "Nymwell",
+      "handle": "nymwell",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 55,
+      "sandboxTools": 55,
+      "hosts": [
+        "nymwell.com"
+      ]
+    },
+    {
+      "id": "ag_3kumg8zw3q8b",
+      "name": "RSS Feed Reader — MCPGrid",
+      "handle": "rss-feed-reader-mcpgrid",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "rss.mcpgrid.io"
+      ]
+    },
+    {
+      "id": "ag_8r458jzdkeab",
+      "name": "Geekflare",
+      "handle": "com-geekflare-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 16,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_keufqppadc4b",
+      "name": "FunTranslations MCP Server",
+      "handle": "funtranslations-mcp-server",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "funtranslations.com"
+      ]
+    },
+    {
+      "id": "ag_3k6g5wrnruds",
+      "name": "GitHubCard",
+      "handle": "githubcard",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 11,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_3q4hp49pt4gf",
+      "name": "Find MCP - Agentage MCP Directory",
+      "handle": "agentage-find-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 3,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_bddfbh4fvzsz",
+      "name": "Natrium Mail MCP server",
+      "handle": "natrium-encrypted-email",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 8,
+      "sandboxTools": 8,
+      "hosts": [
+        "natrium.sh"
+      ]
+    },
+    {
+      "id": "ag_tk6sx5enqnxv",
+      "name": "VenuNite Events",
+      "handle": "venunite-events",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "mcp.venunite.com"
+      ]
+    },
+    {
+      "id": "ag_yjdjc82vze7k",
+      "name": "Frankfurter",
+      "handle": "frankfurter",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "mcp.frankfurter.dev"
+      ]
+    },
+    {
+      "id": "ag_u3kzbc5qeab2",
+      "name": "AgentPay Domain & Network Lookup",
+      "handle": "agentpay-domain-network-lookup",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "agentpay-lookup.agentpay-apis.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_wzfzwead8sn5",
+      "name": "rssa",
+      "handle": "rssa",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 10,
+      "hosts": [
+        "hub.rssa.getvda.ai"
+      ]
+    },
+    {
+      "id": "ag_55jq9zggdk43",
+      "name": "AgentFetch API",
+      "handle": "agentfetch-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "agentfetch.live"
+      ]
+    },
+    {
+      "id": "ag_np6mxy7x3xq9",
+      "name": "AgentSearch (agentsearchhq.com)",
+      "handle": "agentsearch-agentsearchhq-com",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 6,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_xdjz5xzxqnh8",
+      "name": "P0: weather forecast, FX rates and news",
+      "handle": "p0-fx-rates-news-and-weather",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 15,
+      "sandboxTools": 15,
+      "hosts": [
+        "x402-bazaar-rank.x402-bazaar-rank-worker.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_yrnz84qqvs7c",
+      "name": "VibeQL Translate",
+      "handle": "vibeql-translate",
+      "kind": "remote",
+      "outcome": "HTTP 403 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "vibeql.com"
+      ]
+    },
+    {
+      "id": "ag_tp88tc6t9bmk",
+      "name": "githunt-mcp",
+      "handle": "githunt-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_233cww6s55ut",
+      "name": "DataClawe — Database as a Utility",
+      "handle": "dataclawe-database-as-a-utility",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.dataclawe.com"
+      ]
+    },
+    {
+      "id": "ag_tgnnysf7ygy2",
+      "name": "Muralists Directory",
+      "handle": "muralists-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 6,
+      "sandboxTools": 6,
+      "hosts": [
+        "mcp.muralists.eu"
+      ]
+    },
+    {
+      "id": "ag_rxythbqwm299",
+      "name": "Inbox Zero",
+      "handle": "inbox-zero",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "www.getinboxzero.com"
+      ]
+    },
+    {
+      "id": "ag_j65znmepwam5",
+      "name": "Boston Calendar",
+      "handle": "boston-calendar",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 7,
+      "sandboxTools": 2,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_szky75bffdu3",
+      "name": "Agent Read Proxy",
+      "handle": "agent-read-proxy",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 9,
+      "sandboxTools": 9,
+      "hosts": [
+        "agent-read-proxy.agent-read-proxy.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_ffqz948ky2dv",
+      "name": "ECB exchange rates",
+      "handle": "ecb-exchange-rates",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 4,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_4rq4dchpw93r",
+      "name": "Live Web Data API",
+      "handle": "live-web-data-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "livewebdata.com"
+      ]
+    },
+    {
+      "id": "ag_jjaq8dma6yrc",
+      "name": "String Web Access MCP server",
+      "handle": "web-access",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 4,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_c6gut2yfqxd6",
+      "name": "Weather",
+      "handle": "thx93-weather",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 3,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_8zuprha64u6u",
+      "name": "PageTranslate",
+      "handle": "pagetranslate",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 5,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_8bgdrtqc7q9n",
+      "name": "Nomos - Deterministic Git & AST Governance for AI Coding Agents",
+      "handle": "nomos-deterministic-git-ast-governance-for-ai-co",
+      "kind": "npm",
+      "outcome": "Failed at initialize",
+      "indexTools": 7,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_gt7e7bsscgc3",
+      "name": "LordBase",
+      "handle": "lordbase",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.lordbase.com"
+      ]
+    },
+    {
+      "id": "ag_kmvghg8j5jhx",
+      "name": "DouxProcess Directory",
+      "handle": "douxprocess-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 13,
+      "sandboxTools": 13,
+      "hosts": [
+        "douxprocess.directory"
+      ]
+    },
+    {
+      "id": "ag_983z6y4em9wv",
+      "name": "Kolect Creator Search",
+      "handle": "kolect-creator-search",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 9,
+      "sandboxTools": 9,
+      "hosts": [
+        "app.kolect.ai"
+      ]
+    },
+    {
+      "id": "ag_5x245d4xjxq3",
+      "name": "Google_calendar",
+      "handle": "pipeworx-io-google-calendar",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 5,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_u29djwr6rncs",
+      "name": "Receipts & invoices to spreadsheet",
+      "handle": "receipts-invoices-to-spreadsheet",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "byondr.co"
+      ]
+    },
+    {
+      "id": "ag_2usvwumfqtyr",
+      "name": "Currensor",
+      "handle": "currensor",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "currensor-mcp.currensor-mcp.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_szkdpd9captp",
+      "name": "Domain Lab",
+      "handle": "domain-lab",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.domainlab.app"
+      ]
+    },
+    {
+      "id": "ag_vpvm53zg8byc",
+      "name": "Feeder",
+      "handle": "feeder",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "feeder.co"
+      ]
+    },
+    {
+      "id": "ag_fqdsy2zm43qb",
+      "name": "Refetch",
+      "handle": "refetch",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "refetch.cloud"
+      ]
+    },
+    {
+      "id": "ag_8y5mpf25c7q8",
+      "name": "Firecrawl MCP Server",
+      "handle": "firecrawl-mcp-server",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 3,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_arkfdea2zm99",
+      "name": "Weight Forecast",
+      "handle": "weight-forecast",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "weight-forecast.com"
+      ]
+    },
+    {
+      "id": "ag_8ypjakhuwfcu",
+      "name": "HiddenContent",
+      "handle": "hiddencontent",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.hiddencontent.ai"
+      ]
+    },
+    {
+      "id": "ag_r3hrzqs5sx29",
+      "name": "Translate",
+      "handle": "translate",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 8,
+      "sandboxTools": 8,
+      "hosts": [
+        "gateway.pipeworx.io"
+      ]
+    },
+    {
+      "id": "ag_qtk599rexvfe",
+      "name": "Sidetrip GitHub",
+      "handle": "sidetrip-github",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 6,
+      "sandboxTools": 6,
+      "hosts": [
+        "demo-github.sidetrip.ai"
+      ]
+    },
+    {
+      "id": "ag_zxs6s8dg6f89",
+      "name": "nlqdb — analytical memory for AI agents",
+      "handle": "nlqdb-analytical-memory-for-ai-agents",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_v63wawtqze4f",
+      "name": "Lordevo Agent Directory",
+      "handle": "lordevo-agent-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 5,
+      "hosts": [
+        "lordevo.com"
+      ]
+    },
+    {
+      "id": "ag_ddewteestty3",
+      "name": "Kaliham",
+      "handle": "kaliham",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "kaliham.app"
+      ]
+    },
+    {
+      "id": "ag_vphs4gqs53w5",
+      "name": "events",
+      "handle": "xyz-urbanplayground-events",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 32,
+      "hosts": [
+        "eventchat-events-mcp-production.up.railway.app"
+      ]
+    },
+    {
+      "id": "ag_qmah4jsqad2b",
+      "name": "Convert Experiences",
+      "handle": "convertcom-mcp-server",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_3bhxx3yamqjt",
+      "name": "Name Brewery Domain Checker",
+      "handle": "name-brewery-domain-checker",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.namebrewery.com"
+      ]
+    },
+    {
+      "id": "ag_j8s67ucnkqx6",
+      "name": "SiteRender API",
+      "handle": "siterender-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 2,
+      "hosts": [
+        "siterender.cc"
+      ]
+    },
+    {
+      "id": "ag_u4dyyhw3aa2r",
+      "name": "Novada MCP",
+      "handle": "novada-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_yfbdpqbuu7jb",
+      "name": "Japan Weather Forecast MCP",
+      "handle": "japan-weather-forecast-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "jp-weather-forecast-mcp.donniertf.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_yktqcnrkwnfj",
+      "name": "Inferrail Web Read",
+      "handle": "inferrail-web-read",
+      "kind": "remote",
+      "outcome": "Failed at initialize (HTTP 307)",
+      "indexTools": 1,
+      "sandboxTools": null,
+      "hosts": [
+        "inferrail-cost-gateway.onrender.com"
+      ]
+    },
+    {
+      "id": "ag_jkvmqsyvdxt8",
+      "name": "Lara Translate MCP Server",
+      "handle": "translated-lara-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_kgktn6j9m758",
+      "name": "GitHub (Unofficial)",
+      "handle": "pipeworx-mcp-github",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 15,
+      "sandboxTools": 9,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_74q5n8d7jb8j",
+      "name": "PostgreSQL MCP by InsightfulPipe",
+      "handle": "postgresql-mcp-by-insightfulpipe",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "postgresql.insightfulmcp.com"
+      ]
+    },
+    {
+      "id": "ag_m5mdnvczjnwy",
+      "name": "FindAIforWork Directory",
+      "handle": "findaiforwork",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "findaiforwork.com"
+      ]
+    },
+    {
+      "id": "ag_akf9feyufjtw",
+      "name": "Arettic",
+      "handle": "arettic",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_yqjhtd8d2pvw",
+      "name": "RRULE & DST Calendar Engine",
+      "handle": "rrule-dst-calendar-engine",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "seed-rrule-playground.seedtools.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_gtvyteebc3bh",
+      "name": "Convert",
+      "handle": "convert",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "convert-mcp.thetempleofdoom.com"
+      ]
+    },
+    {
+      "id": "ag_2ny5wg2hb5hq",
+      "name": "Lookalike Domain Watch",
+      "handle": "lookalike-domain-watch",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "lookalike.tidybutton.com"
+      ]
+    },
+    {
+      "id": "ag_6wf2ymre7uan",
+      "name": "kwp-lab-rss-reader-mcp",
+      "handle": "kwp-lab-rss-reader-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_yhpsvdzmmu2b",
+      "name": "MCPScraper API",
+      "handle": "mcpscraper-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "mcpscraper.net"
+      ]
+    },
+    {
+      "id": "ag_d6raujcn9m5u",
+      "name": "Site Weather Watch",
+      "handle": "site-weather-watch",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "siteweather.tidybutton.com"
+      ]
+    },
+    {
+      "id": "ag_z9pc7w9cbkar",
+      "name": "Web Page Viewer for AI Agents",
+      "handle": "web-page-viewer-for-ai-agents",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "jinn-apps--page-viewer-mcp.apify.actor"
+      ]
+    },
+    {
+      "id": "ag_4anmt3g7me97",
+      "name": "Bluente Translate",
+      "handle": "bluente-translate",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.bluente.com"
+      ]
+    },
+    {
+      "id": "ag_vknmgv6w54cd",
+      "name": "searchcode",
+      "handle": "searchcode",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 7,
+      "sandboxTools": 7,
+      "hosts": [
+        "api.searchcode.com"
+      ]
+    },
+    {
+      "id": "ag_qbnvw2vucgc8",
+      "name": "pg.ddx.io: the PostgreSQL community's memory",
+      "handle": "pg-ddx-io-the-postgresql-community-s-memory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 131,
+      "sandboxTools": 131,
+      "hosts": [
+        "pg.ddx.io"
+      ]
+    },
+    {
+      "id": "ag_sjg5752qhuv5",
+      "name": "directory",
+      "handle": "com-ashtonforge-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "ashtonforge.com"
+      ]
+    },
+    {
+      "id": "ag_ve4a3tzt65qn",
+      "name": "Icypeas (Unofficial)",
+      "handle": "icypeas",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 6,
+      "sandboxTools": 1,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_czuv8hpqvcea",
+      "name": "Agent-Native Calendar",
+      "handle": "agent-native-calendar",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "calendar.agent-native.com"
+      ]
+    },
+    {
+      "id": "ag_gsff7tjbf8e7",
+      "name": "Basis",
+      "handle": "tech-basis1-basis",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 26,
+      "sandboxTools": 26,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_3jm6dq2yg5z4",
+      "name": "CurrencyCore",
+      "handle": "currencycore",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 14,
+      "hosts": [
+        "mcp.currency-core.com"
+      ]
+    },
+    {
+      "id": "ag_r5tm8xzht7mp",
+      "name": "Context Retrieval API",
+      "handle": "context-retrieval-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "contextretrieval.net"
+      ]
+    },
+    {
+      "id": "ag_prququg2p5p5",
+      "name": "Web Search (Tanod)",
+      "handle": "web-search-tanod",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "tanod.dev"
+      ]
+    },
+    {
+      "id": "ag_fd8xsz4aha2j",
+      "name": "UK Data: Weather forecasts worldwide",
+      "handle": "uk-data-weather-forecasts-worldwide",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 8,
+      "sandboxTools": 8,
+      "hosts": [
+        "ukdata.reliness.co.uk"
+      ]
+    },
+    {
+      "id": "ag_q8rmxbb3x593",
+      "name": "Proxylang website translation",
+      "handle": "proxylang-website-translation",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 6,
+      "sandboxTools": 6,
+      "hosts": [
+        "proxylang.dev"
+      ]
+    },
+    {
+      "id": "ag_ngfdkkpk6mb7",
+      "name": "github-repo-intelligence-mcp",
+      "handle": "github-repo-intelligence-mcp",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "joeslade--github-repo-intelligence-mcp.apify.actor"
+      ]
+    },
+    {
+      "id": "ag_evq8m2yrs2rh",
+      "name": "Mobility Database",
+      "handle": "mobility-database",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 3,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_u4hu94hnqujh",
+      "name": "PlugMCP directory MCP",
+      "handle": "plugmcp-directory",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 9,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_pf88f7scdcq4",
+      "name": "email",
+      "handle": "email",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 14,
+      "sandboxTools": 14,
+      "hosts": [
+        "www.primitive.dev"
+      ]
+    },
+    {
+      "id": "ag_ke893376pj7z",
+      "name": "Calendar Sync",
+      "handle": "kalender-sync",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "app.kalender-sync.de"
+      ]
+    },
+    {
+      "id": "ag_zg2ztprv33n2",
+      "name": "LeadMagic Sheets — AI Spreadsheet with Live Enrichment Columns",
+      "handle": "leadmagic-sheets-ai-spreadsheet-with-live-enrich",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.leadmagic.io"
+      ]
+    },
+    {
+      "id": "ag_q3reux77n9ff",
+      "name": "utility-converter",
+      "handle": "utility-converter",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 7,
+      "sandboxTools": 7,
+      "hosts": [
+        "utility-converter.onrender.com"
+      ]
+    },
+    {
+      "id": "ag_gkptgmxqwwfm",
+      "name": "Feedpeck: RSS Feed Finder & Reader by Website",
+      "handle": "feedpeck-rss-feed-finder-reader-by-website",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "feedpeck.cybermax-tools.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_cgq8qbbjgkwc",
+      "name": "AgentScraper API",
+      "handle": "agentscraper-api",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "agentscraper.cc"
+      ]
+    },
+    {
+      "id": "ag_mdk9dkk6e9dq",
+      "name": "Web Search API Eval",
+      "handle": "web-search-api-eval",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 11,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_nd4b4ghtv6jh",
+      "name": "weather",
+      "handle": "dev-dulieu-weather",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "dulieu.dev"
+      ]
+    },
+    {
+      "id": "ag_36ws6hkajreq",
+      "name": "PDFluent",
+      "handle": "pdfluent",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.pdfluent.com"
+      ]
+    },
+    {
+      "id": "ag_y7ru97sr537b",
+      "name": "Rithub",
+      "handle": "rithub",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "rithub.dev"
+      ]
+    },
+    {
+      "id": "ag_w7sfz4ujfdhx",
+      "name": "postgres-redis-compose-generator",
+      "handle": "postgres-redis-compose-generator",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "postgres-redis-compose-generator.getvda.ai"
+      ]
+    },
+    {
+      "id": "ag_xb8mryg5nu54",
+      "name": "Maxwell Directory (x402 + MCP)",
+      "handle": "maxwell-directory-x402-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 39,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_fjgkde4h335z",
+      "name": "calendar-mcp",
+      "handle": "calendar-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 3,
+      "hosts": [
+        "mcp.pianam.cn"
+      ]
+    },
+    {
+      "id": "ag_jf7qmqenty2v",
+      "name": "SumOffice — real Word and Excel for agents",
+      "handle": "sumoffice-real-word-and-excel-for-agents",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 21,
+      "hosts": [
+        "view.sumoffice.com"
+      ]
+    },
+    {
+      "id": "ag_wcbtwfczwggd",
+      "name": "convertfilefast",
+      "handle": "convertfilefast",
+      "kind": "npm",
+      "outcome": "Failed at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_82vxefnsrkph",
+      "name": "Strategic Innovations APIs",
+      "handle": "strategic-innovations-apis",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 3,
+      "hosts": [
+        "strategic-innovations.ai"
+      ]
+    },
+    {
+      "id": "ag_ek6k6mufa46f",
+      "name": "Geo402 Geo Search and Web Fetch",
+      "handle": "geo402-geo-web-fetch",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 10,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_u7af2tzyha98",
+      "name": "Weather Got Simplified",
+      "handle": "weather-got-simplified",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.gotsimplified.com"
+      ]
+    },
+    {
+      "id": "ag_c4yc3cakkjtg",
+      "name": "AI Text-a-roo",
+      "handle": "ai-text-a-roo",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.aitextaroo.com"
+      ]
+    },
+    {
+      "id": "ag_r3jg8qpy3uye",
+      "name": "Samedoc: Translate PDF & PDF to Word",
+      "handle": "samedoc-translate-pdf-pdf-to-word",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "samedoc.app"
+      ]
+    },
+    {
+      "id": "ag_tnf89hj7cdkh",
+      "name": "Github_private",
+      "handle": "github-private",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 11,
+      "sandboxTools": 6,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_qm3wrk5svd27",
+      "name": "postgres-minio-stack-generator",
+      "handle": "postgres-minio-stack-generator",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "postgres-minio-stack-generator.getvda.ai"
+      ]
+    },
+    {
+      "id": "ag_s9ggku3qnwr7",
+      "name": "Agentic.ai Directory",
+      "handle": "agentic-ai-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 10,
+      "hosts": [
+        "agentic.ai"
+      ]
+    },
+    {
+      "id": "ag_dcew3yhftb6a",
+      "name": "AngelBacked Angel Investors",
+      "handle": "angelbacked-angel-investors",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "www.angelbacked.co"
+      ]
+    },
+    {
+      "id": "ag_v7kqkkn9sqyt",
+      "name": "events",
+      "handle": "com-eventcompletion-events",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "eventcompletion.com"
+      ]
+    },
+    {
+      "id": "ag_3qbknmkbfz9j",
+      "name": "SheetsFinance",
+      "handle": "sheetsfinance",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "data.sheetsfinance.com"
+      ]
+    },
+    {
+      "id": "ag_z2z9ht65uwdr",
+      "name": "BNR exchange rates",
+      "handle": "bnr-exchange-rates",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 5,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_n8mamx7r9a8p",
+      "name": "CheckRSS: RSS feed checker and directory",
+      "handle": "checkrss-rss-feed-checker-and-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "checkrss.com"
+      ]
+    },
+    {
+      "id": "ag_2fzafuxr68nq",
+      "name": "Web Page to Markdown (Tanod)",
+      "handle": "web-page-to-markdown-tanod",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "tanod.dev"
+      ]
+    },
+    {
+      "id": "ag_n6j7yh7dtjtt",
+      "name": "Scaff Search",
+      "handle": "scaff-search",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "search.scaff.dev"
+      ]
+    },
+    {
+      "id": "ag_uyxz7s5kcfdn",
+      "name": "EPUB Translator",
+      "handle": "epub-translator",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "epubtranslator.app"
+      ]
+    },
+    {
+      "id": "ag_ea767vtvdc3d",
+      "name": "postgres-kafka-stack-generator",
+      "handle": "postgres-kafka-stack-generator",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "postgres-kafka-stack-generator.getvda.ai"
+      ]
+    },
+    {
+      "id": "ag_rrzhha88fxep",
+      "name": "DevRel Directory",
+      "handle": "devrel-directory",
+      "kind": "remote",
+      "outcome": "HTTP 403 at initialize",
+      "indexTools": 6,
+      "sandboxTools": null,
+      "hosts": [
+        "devrel.directory"
+      ]
+    },
+    {
+      "id": "ag_tsjvhv8q5jzf",
+      "name": "MIND",
+      "handle": "astramindapp-mcp-server",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_bnm7yt9wfy8g",
+      "name": "Outlook Calendar",
+      "handle": "pipeworx-mcp-outlook-calendar",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 5,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_vfnmvjr6uw7s",
+      "name": "CutConvert",
+      "handle": "cutconvert",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "cutconvert.com"
+      ]
+    },
+    {
+      "id": "ag_dsra2hgndcgw",
+      "name": "MCPFax Feed Reader",
+      "handle": "mcpfax-feed-reader",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "feed-reader.bowling-anthony.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_hfpk8axta29a",
+      "name": "Realtime Fetch",
+      "handle": "realtime-fetch",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "api.realtimefetch.com"
+      ]
+    },
+    {
+      "id": "ag_uevejbcxbdrh",
+      "name": "SSearch",
+      "handle": "ssearch",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 9,
+      "sandboxTools": 9,
+      "hosts": [
+        "api.ssearch.cc"
+      ]
+    },
+    {
+      "id": "ag_cpeeatv7kcvg",
+      "name": "UAV Forecast",
+      "handle": "uav-forecast",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 5,
+      "sandboxTools": 5,
+      "hosts": [
+        "mcp.uavforecast.com"
+      ]
+    },
+    {
+      "id": "ag_72t4x2jjtxzg",
+      "name": "Libretranslate",
+      "handle": "libretranslate",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 3,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_w3e8ynccvxma",
+      "name": "GitHub.Locker",
+      "handle": "github-locker",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 3,
+      "sandboxTools": 3,
+      "hosts": [
+        "github.locker"
+      ]
+    },
+    {
+      "id": "ag_5cd84dysugva",
+      "name": "Fairquery Agent Trust & Data Safety",
+      "handle": "fairquery-agent-trust-data-safety",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 21,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_6tm3ehyafzvq",
+      "name": "Neeed Directory",
+      "handle": "neeed-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 10,
+      "hosts": [
+        "neeed.directory"
+      ]
+    },
+    {
+      "id": "ag_ew9x7evrfjdg",
+      "name": "outlook-email",
+      "handle": "outlook-email",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "outlook-email.mintmcp.com"
+      ]
+    },
+    {
+      "id": "ag_vj8jtkf8t9vn",
+      "name": "To-do Calendar",
+      "handle": "to-do-calendar",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.todo-calendar.com"
+      ]
+    },
+    {
+      "id": "ag_vrm5jbyvscpz",
+      "name": "Formula Audit XL",
+      "handle": "formula-audit-xl",
+      "kind": "remote",
+      "outcome": "HTTP 403 at initialize",
+      "indexTools": 3,
+      "sandboxTools": null,
+      "hosts": [
+        "formulaudit.com"
+      ]
+    },
+    {
+      "id": "ag_74s4uwd327nn",
+      "name": "Convert.Online",
+      "handle": "convert-online",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.convert.online"
+      ]
+    },
+    {
+      "id": "ag_zx2htndvngrh",
+      "name": "Web Fetch",
+      "handle": "web-fetch",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 12,
+      "sandboxTools": 2,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_wtsy6zuqjfje",
+      "name": "Google Search MCP",
+      "handle": "mcps-wondel-ai-google-search-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 1,
+      "sandboxTools": 1,
+      "hosts": [
+        "mcp.wondel.ai"
+      ]
+    },
+    {
+      "id": "ag_tfx738w3vuwq",
+      "name": "weather-mcp-server",
+      "handle": "weather-mcp-server",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": 1,
+      "sandboxTools": null,
+      "hosts": [
+        "nexgendata-mcp-proxy.steve-corbeil.workers.dev"
+      ]
+    },
+    {
+      "id": "ag_w4ctpe3j8pkp",
+      "name": "Transpic Image Translator",
+      "handle": "transpic-image-translator",
+      "kind": "remote",
+      "outcome": "Failed at tools/list",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "transpic.ai"
+      ]
+    },
+    {
+      "id": "ag_fk2agry378st",
+      "name": "Falcyon: GitHub repo scanner",
+      "handle": "falcyon-github-repo-scanner",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 8,
+      "hosts": [
+        "falcyon.com"
+      ]
+    },
+    {
+      "id": "ag_4bfh77m7qght",
+      "name": "postgres-grafana-stack-generator",
+      "handle": "postgres-grafana-stack-generator",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": null,
+      "sandboxTools": 2,
+      "hosts": [
+        "postgres-grafana-stack-generator.getvda.ai"
+      ]
+    },
+    {
+      "id": "ag_px3jd6m8c5rr",
+      "name": "Singapore Business Directory",
+      "handle": "sgpdirectory-mcp",
+      "kind": "npm",
+      "outcome": "Failed at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_54r8ubpu978f",
+      "name": "Sigbot",
+      "handle": "sigbot",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "sigbot.app"
+      ]
+    },
+    {
+      "id": "ag_u9xetmjwps62",
+      "name": "mcp",
+      "handle": "dmarc-examiner-mcp",
+      "kind": "npm",
+      "outcome": "Failed at package install",
+      "indexTools": 21,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_ypedqujfnvss",
+      "name": "Crypto",
+      "handle": "pipeworx-mcp-crypto",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 10,
+      "sandboxTools": 5,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_y6hwvgnv9u3r",
+      "name": "search-mcp",
+      "handle": "search-mcp",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 2,
+      "sandboxTools": 2,
+      "hosts": [
+        "search-mcp-tgsn.onrender.com"
+      ]
+    },
+    {
+      "id": "ag_uws8en8nz2wr",
+      "name": "Acquisition Forecasts",
+      "handle": "acquisition-forecasts",
+      "kind": "npm",
+      "outcome": "Listed tools",
+      "indexTools": 8,
+      "sandboxTools": 3,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_gf3vz2t8ffcq",
+      "name": "GEML is a lightweight markup language with uniform, addressable blocks and standard verbs.",
+      "handle": "geml-geml",
+      "kind": "npm",
+      "outcome": "Failed at initialize",
+      "indexTools": 9,
+      "sandboxTools": null,
+      "hosts": [
+        "registry.npmjs.org"
+      ]
+    },
+    {
+      "id": "ag_zmkfgu2czdmt",
+      "name": "Prisma Postgres and Prisma Compute",
+      "handle": "io-prisma-mcp",
+      "kind": "remote",
+      "outcome": "HTTP 401 at initialize",
+      "indexTools": null,
+      "sandboxTools": null,
+      "hosts": [
+        "mcp.prisma.io"
+      ]
+    },
+    {
+      "id": "ag_jfsvs4rh4v8d",
+      "name": "Miami44 public directory",
+      "handle": "miami44-public-directory",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 4,
+      "sandboxTools": 4,
+      "hosts": [
+        "miami44.com"
+      ]
+    },
+    {
+      "id": "ag_c2s7m73h568x",
+      "name": "Have I Been Pwned",
+      "handle": "have-i-been-pwned",
+      "kind": "remote",
+      "outcome": "Listed tools",
+      "indexTools": 18,
+      "sandboxTools": 18,
+      "hosts": [
+        "haveibeenpwned.com"
+      ]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { trialOffers } from "./offer.ts";
 import { Core, ServiceError } from "./core.ts";
 import { findInput, id as candidateId, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
-import { browserScript, capFragment, findFragment, renderFind, renderHome, renderSheet, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
+import { browserScript, capFragment, findFragment, renderFind, renderHome, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
 const now = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -152,6 +152,11 @@ export function handler(core: Core, settings: Settings) {
       const reviewerAllowed = reviewer(request, settings.reviewKey);
       if (path === "/mcp") return await mcp(core, request, response, trialAllowed);
       if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId, settings.github));
+      if (get && path === "/survey") {
+        const report = await renderSurvey(settings.github);
+        if (report === null) throw new ServiceError(404, "Page not found.");
+        return page(response, report);
+      }
       if (get && path === "/styles.css") return send(response, 200, await stylesheet(), "text/css; charset=utf-8");
       if (get && path === "/app.js") return send(response, 200, await browserScript(), "text/javascript; charset=utf-8");
       if (get && path === "/api/warm") {

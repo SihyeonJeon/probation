@@ -6,6 +6,12 @@ import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null };
+type Survey = {
+  sample: { count: number; date: string; needs: string[] };
+  metrics: { key: string; result: string; numerator: number; denominator: number }[];
+  trials: { id: string; name: string; handle: string | null; kind: "npm" | "remote"; outcome: string;
+    indexTools: number | null; sandboxTools: number | null; hosts: string[] }[];
+};
 const name = SERVICE_NAME[0].toUpperCase() + SERVICE_NAME.slice(1);
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g,
   symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[symbol]!);
@@ -15,6 +21,14 @@ const seconds = (ms: number) => (ms / 1000).toFixed(1) + " s";
 const utc = (value: string) => escape(value.slice(0,16).replace("T"," ")) + " UTC";
 
 const templates = new Map<string, Promise<string>>();
+let surveyData: Promise<Survey | null> | undefined;
+function survey() {
+  return surveyData ??= readFile(new URL("../records/survey.json", import.meta.url), "utf8")
+    .then(text => JSON.parse(text) as Survey, (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+}
 function load(path: string) {
   let file = templates.get(path);
   if (!file) {
@@ -31,9 +45,10 @@ export function browserScript() { return load("app.js"); }
 const heading = (title: string, how?: string) => "<h2>" + title + "</h2>\n" + (how ? '<p class="how">' + escape(how) + "</p>\n" : "");
 const cell = (label: string, value: string, css?: string) =>
   '<td data-label="' + label + '"' + (css ? ' class="' + css + '"' : "") + ">" + value + "</td>";
-function table(labels: string[], body: string, numeric?: string, css = "") {
+function table(labels: string[], body: string, numeric?: string | string[], css = "") {
+  const numericLabels = [numeric].flat();
   return '<table class="stack' + (css ? " " + css : "") + '"><thead><tr>'  + labels.map(label =>
-    "<th" + (label === numeric ? ' class="num"' : "") + ">" + label + "</th>").join("") +
+    "<th" + (numericLabels.includes(label) ? ' class="num"' : "") + ">" + label + "</th>").join("") +
     "</tr></thead><tbody>" + body + "</tbody></table>";
 }
 function status(sheet: Sheet | { target?: Sheet["target"] }) {
@@ -96,10 +111,34 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
     ? '<p class="note">A trial takes about a minute. The finished one shows a package whose index record lists 12 tools while the package itself offers 7, and which sent the page request to its publisher’s gateway.</p>' : "";
   const trials = rows.length ? '<h2 id="trials">Recent trials</h2>' +
     table(["Candidate", "Need", "Finding", "Decision", "Run time"], rows.join(""), "Run time") : "";
-  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, trials, github: gitHub(github) });
+  const report = await survey();
+  const listed = report?.metrics.find(metric => metric.key === "listed");
+  const changed = report?.metrics.find(metric => metric.key === "different");
+  const surveyNote = listed && changed && changed.denominator > 0 ?
+    '<p class="how">In the <a href="/survey">survey</a>, ' + listed.numerator + " of " + listed.denominator +
+    " servers listed tools without credentials, and " + changed.numerator + " of " + changed.denominator +
+    " comparable tool surfaces differed from the index.</p>" : "";
+  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, surveyNote, trials, github: gitHub(github) });
 }
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
+
+export async function renderSurvey(github?: string) {
+  const report = await survey();
+  if (!report) return null;
+  const { sample, metrics, trials } = report;
+  const totals = table(["Result", "Servers", "Share"], metrics.map(metric => "<tr>" +
+    cell("Result", escape(metric.result)) + cell("Servers", metric.numerator + " / " + metric.denominator, "num") +
+    cell("Share", metric.denominator ? (100 * metric.numerator / metric.denominator).toFixed(1) + "%" : "", "num") + "</tr>").join(""), ["Servers", "Share"]);
+  const candidates = table(["Candidate", "Runs as", "Outcome", "Index tools", "Sandbox tools", "Hosts"], trials.map(row =>
+    "<tr>" + cell("Candidate", '<a href="' + escape(recordLink(row.handle, row.id)) + '">' + escape(row.name) + "</a>") +
+    cell("Runs as", row.kind === "npm" ? "npm package" : "remote endpoint") + cell("Outcome", escape(row.outcome)) +
+    cell("Index tools", escape(row.indexTools), "num") + cell("Sandbox tools", escape(row.sandboxTools), "num") +
+    cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"]);
+  const method = "On " + sample.date + " UTC, we requested up to 40 live MCP results per need from Wellknown for " + andList(sample.needs) +
+    ". We took distinct results in round-robin search order, favored npm when available, and ran initialize and tools/list without credentials in Sandcovery Free under the default host allowlist.";
+  return template("survey", { count: String(sample.count), method: escape(method), totals, candidates, github: gitHub(github) });
+}
 
 export async function renderFind(need: string, github?: string) {
   return template("find", { need: escape(need), github: gitHub(github),
