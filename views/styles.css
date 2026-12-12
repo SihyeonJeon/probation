@@ -111,3 +111,6 @@ table.calls th:nth-child(1){width:40%}
 table.calls th:nth-child(2){width:48%}
 
 table.candidates td:last-child,table.candidates th:last-child{padding-left:24px;white-space:nowrap}
+@media (width > 640px){
+  table.survey-servers td:last-child,table.survey-servers th:last-child{padding-left:24px}
+}

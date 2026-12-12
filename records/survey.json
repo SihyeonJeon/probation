@@ -36,12 +36,6 @@
   },
   "metrics": [
     {
-      "key": "initialize",
-      "result": "Reached initialize",
-      "numerator": 180,
-      "denominator": 180
-    },
-    {
       "key": "listed",
       "result": "Answered tools/list without credentials",
       "numerator": 109,

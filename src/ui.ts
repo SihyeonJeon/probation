@@ -134,13 +134,15 @@ export async function renderSurvey(github?: string) {
     "<tr>" + cell("Candidate", '<a href="' + escape(recordLink(row.handle, row.id)) + '">' + escape(row.name) + "</a>") +
     cell("Runs as", row.kind === "npm" ? "npm package" : "remote endpoint") + cell("Outcome", escape(row.outcome)) +
     cell("Index tools", escape(row.indexTools), "num") + cell("Sandbox tools", escape(row.sandboxTools), "num") +
-    cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"]);
+    cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"], "survey-servers");
   const correction = sample.npmRerunCount ?
     " We reran " + sample.npmRerunCount + " npm trials after a file-size limit in Probation's own sandbox stopped their installs." : "";
   const method = "On " + sample.date + " UTC, we requested up to 40 live MCP results per need from Wellknown for " + andList(sample.needs) +
     ". We took distinct results in round-robin search order, favored npm when available, and ran initialize and tools/list without credentials in Sandcovery Free under the default host allowlist." +
     correction +
-    " The npm allowlist permits only the npm registry. The proxy logs successful host contacts and omits refused attempts." +
+    " The npm allowlist permits only the npm registry." +
+    " A package that loads its tool list from another host therefore lists fewer tools here than it would with that host allowed." +
+    " The proxy logs successful host contacts and omits refused attempts." +
     " Publisher groups use the npm scope, the package name for unscoped npm packages, or the remote hostname.";
   return template("survey", { count: String(sample.count), method: escape(method), totals, candidates, github: gitHub(github) });
 }
