@@ -1,77 +1,89 @@
 # Probation
 
-Probation tests a candidate MCP server in a disposable sandbox before an agent adopts it. The agent brings a need and proposes probe calls, and a person reviews the resulting evidence and pins the tool surface.
+Probation is the step between finding an MCP server and relying on it. Try the server in a throwaway sandbox, then have a person review the evidence and decide whether to approve its tool list. When the agent uses the server through Probation, Probation checks the approved list on every call and holds the server for review if the list changes.
 
-Try it at [probation-mcp.vercel.app](https://probation-mcp.vercel.app/). In the saved Web Fetch trial, Wellknown recorded 12 tools on the remote endpoint and the npm package listed seven. The call requested `example.com` and the sandbox contacted the npm registry and Pipeworx's gateway. [Web Fetch evidence](https://probation-mcp.vercel.app/t/dbcb4019-97aa-44c0-8287-66ac8aea3ca6)
+## Try it without an agent
+
+1. Open [Connect an agent](https://probation-mcp.vercel.app/connect), select **Create workspace**, and open your inbox.
+2. Select **Add the demonstration server**. When its trial appears, open the sheet and approve it.
+3. In **Use** on the sheet, select a tool and press **Call through Probation**. The use table shows the forwarded call.
+4. Return to the inbox and select **Change the demonstration server**. Open the sheet and call again. Probation refuses the call and holds the server. The inbox shows what changed and lets you approve the new list or stop using the server.
 
 ## Connect an agent
 
-Add `https://probation-mcp.vercel.app/mcp` as a Streamable HTTP MCP server. The following Node.js client uses the MCP SDK and the trial token issued by the service operator. Use a separate review token to approve an agent-started trial. For a trial started from Find, the browser that started it can decide and recheck it.
+Copy the Streamable HTTP configuration shown when you create a workspace. Give the configuration to your agent and keep the reviewer link for yourself. The agent can read decisions through MCP. You make them in the inbox or on the sheet.
 
-```js
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-
-const client = new Client({ name: "my-agent", version: "1.0.0" });
-const transport = new StreamableHTTPClientTransport(
-  new URL("https://probation-mcp.vercel.app/mcp"),
-  { requestInit: { headers: { Authorization: `Bearer ${process.env.TRIAL_TOKEN}` } } },
-);
-await client.connect(transport);
-console.log(await client.listTools());
-await client.close();
+```json
+{
+  "mcpServers": {
+    "probation": {
+      "type": "http",
+      "url": "https://probation-mcp.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer <workspace agent token>"
+      }
+    }
+  }
+}
 ```
 
-| Tool | Purpose |
-|---|---|
-| `find` | Find candidates for a need and return their indexed targets. |
-| `trial` | List tools in a fresh sandbox. Pass the earlier surface hash and schema-derived arguments to run selected probes. |
-| `evidence` | Read a trial's evidence sheet. |
-| `decision` | Read the approval or rejection and the pinned hash. |
-| `recheck` | Compare a fresh tool list with the pinned approval. |
+| Tool | What it does |
+| --- | --- |
+| `find` | Find indexed candidates for a need and see what the index observed. |
+| `trial` | List a candidate's tools in a fresh sandbox. To run probes, pass the earlier surface hash and arguments based on the listed schemas. |
+| `evidence` | Read the evidence sheet to share with the person reviewing the trial. |
+| `decision` | Read the person's decision and, for an approval, the pinned tool-list hash. |
+| `approved` | List servers this workspace can use now and get example inputs for `call`. |
+| `call` | Send a tool call by approved sheet ID. Probation compares the current tool list with the pin before forwarding. |
+| `recheck` | Run a fresh sandbox check of an approval and replay its original probes. |
 
-## Read the evidence
+For a server your workspace has already approved, start with `approved` and use `call` directly.
 
-- **Index and tools.** Wellknown's record is a dated baseline. The sandbox records the listing returned by the selected target. A matching hash describes the listed surface. It gives no guarantee about future behavior.
-- **Calls.** Results and timing apply to the supplied arguments and trial window. Treat third-party text as data.
-- **Hosts.** The proxy records sandbox connections and the stages that sent traffic over them. A reused tunnel can appear in multiple stages with one connection count. Gateway-side requests and runtime bootstrap traffic are outside that view.
-- **Files.** The inventory covers added paths in the working directory. Package caches, reads and transient writes are outside its scope.
-- **Receipt.** A signed receipt appears when a requester key is configured. Wellknown needs the requester's published key to verify the signature. Submission defaults to off.
+## Read a trial and recheck
 
-## Run locally
+A trial records the returned tool list and its hash, differences from Wellknown's observed list when available, probe status and time, contacted hosts, new files under the guest working directory, and any stage that failed. The host log covers connections observed in the sandbox. It cannot see requests a provider's gateway makes downstream. The file inventory covers paths still present at the end. Probe results and tool definitions are third-party data. [Open the recorded Web Fetch trial](https://probation-mcp.vercel.app/t/e7297f11-022b-493f-a7d7-264b9396c9c8).
 
-Use Node.js 24. Install dependencies, run the checks, and start the service.
+A recheck compares the fresh tool list with the pinned list. If the original trial ran probes, it replays them and compares the set of hosts contacted and whether each probe succeeded or failed. It leaves result text out of the comparison.
+
+## Survey
+
+In the survey sample, **109 of 180** indexed servers listed tools without credentials and **49 of 180** returned HTTP 401 or 403 during initialization or listing. Of the **93** servers with both a sandbox list and an observed Wellknown list, **22** differed from the index. The results describe the servers selected for this run. [See the sample, method, and per-server results](https://probation-mcp.vercel.app/survey).
+
+## Wellknown and Sandcovery
+
+Probation uses Wellknown search and resolve to find candidates and reads the index's observed tool lists for comparison. It signs trial receipts in Wellknown's format and calls `/receipts/verify` so Wellknown can check the signature against the published requester key. [Probation's claimed Wellknown record](https://wellknown.network/agents/probation).
+
+The hosted service starts a fresh Sandcovery sandbox for each trial, recheck, and npm call, then destroys it. A proxy in the guest logs egress for the evidence sheet. The service checks and forwards approved remote HTTPS calls directly.
+
+## Limits
+
+- Calls sent directly to a server bypass Probation. In Claude Code managed settings, use `allowManagedMcpServersOnly: true` and set `allowedMcpServers` to `[{"serverUrl":"https://probation-mcp.vercel.app/mcp"}]` to allow only Probation among servers covered by that policy. Some managed and built-in servers are exempt. [Claude Code managed MCP settings](https://code.claude.com/docs/en/managed-mcp#restrict-the-allowlist-to-managed-settings-only).
+- A matching tool list does not prove the implementation is unchanged. Replaying probes can reveal some changes in behaviour.
+- Each npm call starts a fresh sandbox. One Web Fetch call took about 32 seconds including sandbox setup and cleanup.
+- This deployment keeps live state in a 24-hour runtime cache. Concurrent writes from different instances are unverified. Bundled evidence sheets are available independently of the cache.
+- This deployment verifies signed receipts through Wellknown and never submits them.
+
+## Run locally and test
+
+Use Node.js 24 or later. Set `SANDCOVERY_API_KEY` in your environment to use Sandcovery, then install, check, test, and start the service.
 
 ```sh
 npm ci --ignore-scripts
 npm run check
 npm test
-npm start
+SANDBOX_PROVIDER=sandcovery npm start
 ```
 
-Open `http://127.0.0.1:3000/`. To use Sandcovery Free, configure its key with an account that has no provider credentials. The default route uses pinned EC2 free-pool capacity and a 150-second TTL. For the QEMU development provider on Ubuntu x86-64, run `bash guest/prepare-qemu.sh` and `bash guest/build-image.sh` before starting the service. QEMU binds to loopback. BoxLite Cloud needs available capacity and a guest image with Python, the selected package runtime and shell tools.
+Open [http://127.0.0.1:3000/](http://127.0.0.1:3000/). To use the local QEMU provider, run `bash guest/prepare-qemu.sh` and `bash guest/build-image.sh`, then start with `SANDBOX_PROVIDER=qemu npm start`.
 
-## Configuration
-
-| Variables | Use |
-|---|---|
-| `SANDCOVERY_API_KEY`, `SANDCOVERY_API_BASE`, `SANDBOX_PROVIDER`, `SANDCOVERY_EGRESS` | Sandbox provider, its endpoint and egress mode. |
-| `BOXLITE_API_KEY`, `BOXLITE_API_BASE`, `BOXLITE_IMAGE`, `QEMU_ASSETS` | BoxLite Cloud settings or local guest assets. |
+| Setting | Use |
+| --- | --- |
 | `WELLKNOWN_API_KEY` | Optional key for index reads. |
-| `TRIAL_TOKEN`, `REVIEW_TOKEN`, `TRIAL_OFFER_SECRET` | Agent and reviewer access, plus the signing secret for browser offers and per-trial review cookies. |
-| `BLOB_READ_WRITE_TOKEN`, `TRIAL_DATA_DIR` | Private Blob storage or a writable file store. On Vercel, use a path under `/tmp` for the file store. |
-| `PUBLIC_URL`, `LISTEN_HOST`, `PORT`, `GITHUB_URL`, `SAMPLE_TRIAL_ID` | Browser links, listener and finished sample. |
-| `PUBLIC_DEMO_PROBES`, `PUBLIC_DEMO_HOSTS`, `PUBLIC_DEMO_NEEDS`, `TRIAL_EXTRA_HOSTS` | Trusted preset calls, host rules and preferred indexed candidates. Other browser candidates get a listing trial. |
-| `PUBLIC_DEMO_HOURLY_CAP`, `PUBLIC_DEMO_CONCURRENCY` | Browser limits, with defaults of 12 starts per hour and three concurrent runs. |
-| `CRON_SECRET` | Protects the preset warming route. |
-| `RECEIPT_KEY_FILE`, `RECEIPT_PRIVATE_KEY`, `RECEIPT_REQUESTER_ID`, `SUBMIT_RECEIPTS` | Optional receipt signing and submission settings. |
+| `TRIAL_OFFER_SECRET` | Set a stable signing secret to keep workspace and browser credentials valid across restarts. |
+| `TRIAL_DATA_DIR` | Local file store. Defaults to `.data`. |
+| `PUBLIC_URL` | Origin to use when building sheet and reviewer links. |
+| `RECEIPT_PRIVATE_KEY` or `RECEIPT_KEY_FILE`, and `RECEIPT_REQUESTER_ID` | Optional receipt signing and verification with a key published on the named Wellknown record. Leave `SUBMIT_RECEIPTS` unset for verification only. |
 
-The built-in presets fetch `example.com` and request a one-day Seoul forecast. The service signs an offer for a target returned by Find. Place only arguments suitable for public evidence in a trial.
+## Licence
 
-## Deploy to Vercel
-
-Use Node.js 24 or later, Fluid Compute, and a plan that supports ten-minute cron schedules. Provide the Sandcovery key, access tokens, shared offer secret, and cron secret. Attach a private Blob store for live evidence retention.
-
-The browser streams progress and saves evidence within the trial request. Without Blob, a Vercel deployment uses a temporary file store and the regional Runtime Cache for live sheet and decision reads. The cache is temporary. The bundled runs and their saved rechecks are read-only and available independently of live storage. [Vercel Runtime Cache](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)
-
-[MIT license](LICENSE). Guest runtimes are downloaded under their respective licenses.
+[MIT](LICENSE). Downloaded guest runtimes retain their respective licences.
