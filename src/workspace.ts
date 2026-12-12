@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
-import { canonical, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+import { canonical, couldNotTry, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
 import type { Offer } from "./offer.ts";
@@ -190,12 +190,17 @@ export class Workspaces {
     if (!sheet.workspaceId || (sheet.workspaceId === legacyWorkspace && id !== legacyWorkspace)) return sheet;
     const [entry,use] = await Promise.all([this.entry(sheet.workspaceId,trial),this.uses(trial)]);
     return { ...sheet, use, workspaceState: entry?.state,
-      ...(sheet.state === "finished" ? { next: { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
+      ...(sheet.state === "finished" ? { next: sheet.failure && !sheet.surface ? couldNotTry(sheet.failure) :
+        { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
         message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
           entry?.state === "waiting" && sheet.calls.items.length === 0 ? probeMessage + " " + nextMessage : nextMessage } } : {}) };
   }
   async decision(id: string | undefined, trial: string) {
     const sheet = await this.evidence(id,trial);
+    if (sheet.state === "finished" && sheet.failure && !sheet.surface) {
+      const next = couldNotTry(sheet.failure);
+      return { id:trial, decision:null, ...next, next };
+    }
     if (!("workspaceState" in sheet)) return this.core.decision(trial);
     const entry = await this.entry(id!,trial);
     const value = await this.core.decision(trial);
@@ -323,4 +328,10 @@ export class Workspaces {
         untrustedData: reason ? undefined : result?.untrustedData };
     });
   }
+}
+
+export function agentTrial(sheet: Awaited<ReturnType<Workspaces["evidence"]>>) {
+  if (sheet.state !== "finished" || !sheet.failure || sheet.surface) return sheet;
+  const next = couldNotTry(sheet.failure);
+  return { ...sheet, ...next, workspaceState:next.state, next };
 }

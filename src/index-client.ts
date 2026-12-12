@@ -85,7 +85,14 @@ export class IndexClient {
   async find(need: string, limit: number, update?: (data: FindResult) => void): Promise<FindResponse> {
     const key = sha(need.trim().replace(/\s+/g, " ").toLowerCase());
     // Keep the saved candidate set independent of the caller’s display limit.
-    const project = (data: FindResult) => ({ ...data, candidates: data.candidates.slice(0, limit) });
+    const project = (data: FindResult) => {
+      const candidates = rankedCandidates(data.candidates).slice(0, Math.min(limit, 6)).map(candidate => ({
+        ...candidate, indexObservation: observationLabel(candidate),
+      }));
+      return { ...data, candidates,
+        credentialsNote: candidates.some(candidate => candidate.authenticationBoundary)
+          ? "Trials run without credentials." : undefined };
+    };
     let job = this.discoveries.get(key);
     if (!job) {
       const listeners = new Set<(data: FindResult) => void>();
@@ -110,39 +117,86 @@ export class IndexClient {
 
   private async discover(need: string, key: string, emit: (data: FindResult) => void): Promise<FindResponse> {
     const started = Date.now();
+    // Two index requests plus the former four detail requests for each of six candidates.
+    const budget = 26;
+    let requests = 0;
+    const get = (path: string, body?: unknown): Promise<Response> => {
+      const remaining = this.findDeadline - (Date.now() - started);
+      if (requests >= budget || remaining <= 0) return Promise.resolve({ elapsedMs:0, reason:"unavailable" });
+      requests++;
+      return this.request(path,body,{deadline:Math.min(remaining,body || path.startsWith("/search?") ? this.findDeadline : this.deadline)});
+    };
+    const search = (offset = 0) => get("/search?" + new URLSearchParams({q:need,limit:"20",
+      ...(offset ? {offset:String(offset)} : {}),protocol:"mcp",kind:"mcp_server"}));
     const sources = {
-      resolve: this.request("/resolve", { need, limit: 20, protocols: ["mcp"], remoteOnly: false }, { deadline: this.findDeadline }),
-      search: this.request("/search?" + new URLSearchParams({ q: need, limit: "20", protocol: "mcp", kind: "mcp_server" }), undefined, { deadline: this.findDeadline }),
+      resolve: get("/resolve", { need, limit: 20, protocols: ["mcp"], remoteOnly: false }),
+      search: search(),
     };
     const rows = new Map<string, Json>();
     const answered: string[] = [];
-    const details = new Map<string, Promise<FindCandidate>>();
+    const screens = new Map<string, Promise<void>>();
     const enriched = new Map<string, FindCandidate>();
     const preferred = this.preferred[need.trim().toLowerCase()] ?? [];
-    const displayRows = () => [...rows.values()].sort((a,b) =>
-      Number(preferred.includes(b.id)) - Number(preferred.includes(a.id))).slice(0,6);
-    const snapshot = () => displayRows().map(row => enriched.get(row.id) ?? basic(row));
-    let complete = false;
+    const orderedRows = () => [...rows.values()].sort((a,b) =>
+      Number(preferred.includes(b.id)) - Number(preferred.includes(a.id)));
+    const snapshot = () => rankedCandidates(orderedRows().map(row => enriched.get(row.id) ?? basic(row))).slice(0,6);
     const results: Response[] = [];
     let total: number | null = null;
+    let searchOffset = 0;
     let latest: FindResult | undefined;
+    let complete = false;
     let save = Promise.resolve();
-    const publish = (candidates: FindCandidate[]) => {
+    const publish = () => {
       latest = { state: "ok", answeredAt: new Date().toISOString(), method: answered[0], sources: [...answered],
-        timeMs: Date.now() - started, total, candidates };
-      const snapshot = latest;
-      save = save.then(() => this.store?.saveFind(key, { at: snapshot.answeredAt, data: snapshot })).catch(error => {
+        timeMs: Date.now() - started, total, candidates:snapshot() };
+      const saved = latest;
+      save = save.then(() => this.store?.saveFind(key, { at: saved.answeredAt, data: saved })).catch(error => {
         console.error("Could not save discovery.", error instanceof Error ? error.name : "Error");
       });
-      emit(snapshot);
+      emit(saved);
     };
-    const decorate = async (row: Json): Promise<FindCandidate> => {
-      const detail = await this.details(row.id);
-      return { ...basic(row), untrustedData: { ...basic(row).untrustedData, declared: detail.record?.declared },
-        status: detail.status?.status ?? row.status, reliability30d: detail.status?.reliability ?? null,
-        observedSurface: detail.observed === undefined ? null : detail.observed !== null,
-        observedToolCount: detail.observed?.tools.length ?? null, toolSurfaceChanges: detail.events?.length ?? null,
-        authenticationBoundary: authBoundary(detail), targets: targets(detail, row), unavailable: detail.unavailable };
+    const merge = (hits: Json[]) => {
+      const added: Json[] = [];
+      for (const row of hits) {
+        if (!id.safeParse(row?.id).success) continue;
+        const merged = { ...rows.get(row.id), ...row };
+        if (!rows.has(row.id)) added.push(merged);
+        if (this.hits.size >= 256) this.hits.delete(this.hits.keys().next().value!);
+        this.hits.set(row.id, merged);
+        rows.set(row.id, merged);
+      }
+      return added;
+    };
+    const statuses = new Map<string, Json>();
+    const screen = (row: Json) => {
+      const existing = screens.get(row.id);
+      if (existing) return existing;
+      const lookup = (async () => {
+        const root = "/agents/" + row.id;
+        const {status,value} = await get(root + "/status?limit=1");
+        if (status !== 200 || !value) return;
+        statuses.set(row.id,value);
+        let surface = value.toolSurface;
+        // Older responses may omit the surface summary.
+        if (!Object.hasOwn(value,"toolSurface")) {
+          const result = await get(root + "/tools");
+          const tools = result.value?.current?.tools;
+          surface = result.value?.current === null ? null : Array.isArray(tools) ? {toolCount:tools.length} : undefined;
+        }
+        const observedSurface = surface === undefined ? null : surface !== null;
+        const endpoints = Array.isArray(value.endpoints) ? value.endpoints : [];
+        const boundary = observedSurface
+          ? endpoints.some((item: Json) => item.id === surface.endpointId && item.auth?.authRequired === true) ||
+            [401,403].includes(value.observations?.[0]?.httpStatus)
+          : endpoints.length && endpoints.every((item: Json) => item.auth?.authRequired === true) ? true : null;
+        const authStatus = value.observations?.[0]?.httpStatus;
+        enriched.set(row.id,{ ...basic(rows.get(row.id) ?? row), status:value.status ?? row.status,
+          reliability30d:value.reliability ?? null, observedSurface, observedToolCount:surface?.toolCount ?? null,
+          authenticationBoundary:boundary, authenticationStatus:[401,403].includes(authStatus) ? authStatus : null,
+          targets:targets({status:value,unavailable:[],requests:[]},row) });
+      })();
+      screens.set(row.id,lookup);
+      return lookup;
     };
     await Promise.all(Object.entries(sources).map(async ([method, reply]) => {
       const selected = await reply;
@@ -150,38 +204,38 @@ export class IndexClient {
       const hits = method === "resolve" ? selected.value?.candidates : selected.value?.results;
       if (selected.status !== 200 || !Array.isArray(hits)) return;
       answered.push(method);
+      if (method === "search") searchOffset = hits.length;
       if (typeof selected.value?.total === "number") total = selected.value.total;
-      for (const row of hits) {
-        if (!id.safeParse(row?.id).success) continue;
-        const merged = { ...rows.get(row.id), ...row };
-        if (this.hits.size >= 256) this.hits.delete(this.hits.keys().next().value!);
-        this.hits.set(row.id, merged);
-        rows.set(row.id, merged);
-
-      }
-      publish(snapshot());
-      const lookup = displayRows().map(row => {
-        let pending = details.get(row.id);
-        if (!pending) {
-          pending = decorate(row).then(data => { enriched.set(row.id, data); return data; });
-          details.set(row.id, pending);
-        }
-        return pending;
-      });
-      void Promise.all(lookup).then(() => { if (!complete) publish(snapshot()); }).catch(() => {});
-
+      merge(hits);
+      publish();
+      if (screens.size === 0) void Promise.all(orderedRows().slice(0,6).map(screen))
+        .then(() => { if (!complete) publish(); }).catch(() => {});
     }));
     if (latest) {
-      const remaining = this.findDeadline - (Date.now() - started);
-      if (details.size && remaining > 0) {
-        const timer = AbortSignal.timeout(remaining);
-        await Promise.race([
-          Promise.all([...details].map(async ([id, detail]) => { enriched.set(id, await detail); })),
-          new Promise(resolve => timer.addEventListener("abort", resolve, { once: true })),
-        ]);
-        if (enriched.size) publish(snapshot());
+      await Promise.all(orderedRows().slice(0,6).map(screen));
+      if (snapshot().filter(observedWithoutAuth).length < 3 && Date.now() - started < this.findDeadline) {
+        const more = searchOffset > 0 || !answered.includes("search") ? await search(searchOffset) : undefined;
+        const extra = more?.status === 200 && Array.isArray(more.value?.results) ? merge(more.value.results) : [];
+        if (extra.length) answered.push("search_more");
+        const slots = Math.min(5, Math.max(0,budget - requests - 12));
+        const existing = orderedRows().filter(row => !screens.has(row.id) && !extra.some(hit => hit.id === row.id));
+        const leading = existing.slice(0, Math.max(0,slots - Math.min(2,extra.length)));
+        const pool = [...leading,...extra,...existing.slice(leading.length)];
+        await Promise.all(pool.slice(0,slots).map(screen));
       }
+      await Promise.all(snapshot().map(async candidate => {
+        const root = "/agents/" + candidate.id;
+        const [record,history] = await Promise.all([get(root),get(root + "/history?kind=tool_surface_changed&limit=500")]);
+        enriched.set(candidate.id,{...candidate,
+          untrustedData:{...candidate.untrustedData,declared:record.value?.declared},
+          toolSurfaceChanges:Array.isArray(history.value?.events) ? history.value.events.length : null,
+          targets:targets({record:record.value,status:statuses.get(candidate.id),unavailable:[],requests:[]},rows.get(candidate.id)),
+          unavailable:[...(statuses.has(candidate.id) ? [] : [root + "/status"]),
+            ...(record.status === 200 ? [] : [root]), ...(history.status === 200 ? [] : [root + "/history"])],
+        });
+      }));
       complete = true;
+      publish();
       await save;
       return latest;
     }
@@ -198,18 +252,27 @@ function basic(row: Json) {
   return { id: row.id, handle: row.handle, untrustedData: { name: row.name, summary: row.summary, declared: undefined as Json | undefined },
     status: row.status, reliability30d: null as Json | null, observedSurface: null as boolean | null,
     observedToolCount: null as number | null, toolSurfaceChanges: null as number | null,
-    authenticationBoundary: null as boolean | null, targets: targets({ unavailable: [], requests: [] }, row), unavailable: [] as string[] };
+    authenticationBoundary: null as boolean | null, authenticationStatus: null as number | null,
+    indexObservation: "Index tool observation is unavailable.", targets: targets({ unavailable: [], requests: [] }, row), unavailable: [] as string[] };
 }
 type FindCandidate = ReturnType<typeof basic>;
-export type FindResult = { state: "ok"; answeredAt: string; method: string; sources: string[]; timeMs: number; total: number | null; candidates: FindCandidate[] };
+export type FindResult = { state: "ok"; answeredAt: string; method: string; sources: string[]; timeMs: number; total: number | null; candidates: FindCandidate[]; credentialsNote?: string };
 export type FindResponse = FindResult | { state: "index_timeout" | "index_error"; timeMs: number; candidates: []; message: string; lastSaved: { at: string; data: FindResult } | null };
 
-function authBoundary(detail: Indexed) {
-  const endpoints = detail.status?.endpoints;
-  if (detail.observed === undefined || !Array.isArray(endpoints)) return null;
-  if (detail.observed !== null) return false;
-  if (!endpoints.length || endpoints.some(item => typeof item?.auth?.authRequired !== "boolean")) return null;
-  return endpoints.every(item => item.auth.authRequired === true);
+function observedWithoutAuth(candidate: FindCandidate) {
+  return candidate.observedSurface === true && candidate.authenticationBoundary === false;
+}
+function rankedCandidates(candidates: FindCandidate[]) {
+  return [...candidates].sort((a,b) => Number(observedWithoutAuth(b)) - Number(observedWithoutAuth(a)));
+}
+function observationLabel(candidate: FindCandidate) {
+  if (observedWithoutAuth(candidate)) return "Index observed its tools without credentials.";
+  if (candidate.authenticationBoundary) {
+    if (candidate.observedSurface) return "Index observed its tools before; the latest check reported authentication.";
+    return "Index reached only an authentication boundary" + (candidate.authenticationStatus ?
+      "; the latest check returned " + candidate.authenticationStatus + "." : ".");
+  }
+  return candidate.observedSurface === false ? "Index has not observed this server’s tools." : "Index tool observation is unavailable.";
 }
 
 export function targets(detail: Indexed, hit = detail.hit): Target[] {

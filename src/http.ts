@@ -7,7 +7,7 @@ import { trialOffers } from "./offer.ts";
 import { Core, ServiceError } from "./core.ts";
 import { findInput, id as candidateId, probeInput, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
 import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
-import { demoCandidate, demoName, legacyWorkspace, Workspaces, workspaceTokens } from "./workspace.ts";
+import { agentTrial, demoCandidate, demoName, legacyWorkspace, Workspaces, workspaceTokens } from "./workspace.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
 const now = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -96,19 +96,19 @@ async function mcp(core: Core, workspaces: Workspaces, request: IncomingMessage,
     input => guard(async () => {
       if (workspace && input.need.toLowerCase() === "probation demonstration server") return {
         state: "ok", candidates: [{ id: demoCandidate, targets: [workspaces.demoTarget(workspace)],
-          untrustedData: { name: demoName } }],
+          indexObservation: "This is Probation’s demonstration server.", untrustedData: { name: demoName } }],
       };
       const found = await core.find(input.need, Math.min(6,input.limit));
       return input.limit > 6 ? { ...found, limitNote: "Find returns up to six candidates." } : found;
     }));
   server.registerTool("trial", { description: "List tools in a fresh sandbox. Probe calls require the hash from a prior trial of the same target.", inputSchema: trialInput },
-    input => guard(() => workspaces.trial(workspace!, input), true));
+    input => guard(async () => agentTrial(await workspaces.trial(workspace!, input)), true));
   server.registerTool("decision", { description: "Read the person's decision for a trial.", inputSchema: z.object({ id: sheetId }) },
     input => guard(() => workspaces.decision(workspace, input.id)));
   server.registerTool("recheck", { description: "Compare a fresh sandbox tool list with a pinned approval.", inputSchema: z.object({ id: sheetId }) },
     input => guard(() => workspaces.recheck(workspace, input.id), true));
   server.registerTool("evidence", { description: "Read a trial's evidence sheet.", inputSchema: z.object({ id: sheetId }) },
-    input => guard(() => workspaces.evidence(workspace, input.id)));
+    input => guard(async () => agentTrial(await workspaces.evidence(workspace, input.id))));
   server.registerTool("approved", { description: "List servers that this workspace can use through Probation.", inputSchema: z.object({}) },
     () => guard(() => workspaces.approved(workspace!), true));
   server.registerTool("call", { description: "Call an approved server through Probation after checking its pinned tool surface.", inputSchema: probeInput.extend({ id: sheetId }) },

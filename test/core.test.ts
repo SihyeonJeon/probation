@@ -150,8 +150,20 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(failed.state, "unavailable");
     assert.match(await (await fetch(path)).text(), /Recheck did not finish\.<\/span> Server answered 401 at initialize\./);
     const failedSheet = await (await fetch(base + "/t/" + failed.trial.id)).text();
-    assert.match(failedSheet, /This trial has no tool surface to approve\./);
+    assert.match(failedSheet, /There is nothing for the person to decide on this trial\. Try another candidate from find\./);
     assert.doesNotMatch(failedSheet, /Approving pins this tool surface|form class="decision"/);
+    const runFailed = await mcp.callTool({name:"trial",arguments:{candidateId,target}});
+    const failedTrial = JSON.parse((runFailed.content as {text:string}[])[0].text);
+    const failedTools = await Promise.all(["evidence","decision"].map(async name => {
+      const reply = await mcp.callTool({name,arguments:{id:failedTrial.id}});
+      return JSON.parse((reply.content as {text:string}[])[0].text);
+    }));
+    for (const value of [failedTrial,...failedTools]) {
+      assert.equal(value.state,"could not be tried");
+      assert.equal(value.failureMessage,"The server answered 401 at initialize, before listing tools.");
+      assert.equal(value.next.message,"There is nothing for the person to decide on this trial. Try another candidate from find.");
+      assert.doesNotMatch(JSON.stringify(value.next),/probe|inbox/i);
+    }
     failsInitialize = false;
     returnedTools = [current];
     const offer = trialOffers("test-offer").sign({ candidateId, target, name: "Example", need: "read text" });
@@ -198,7 +210,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.equal(forged.status,400);
     const capped = await (await demo()).text();
     assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
-    assert.equal(starts, 7);
+    assert.equal(starts, 8);
     const homepage = await (await fetch(base + "/")).text();
     assert.ok(homepage.includes('href="/#trials"') && homepage.includes('id="agent"'));
     assert.ok(homepage.includes('href="https://github.com/example"'));
@@ -317,4 +329,36 @@ test("first discovery response renders while the second is pending and its merge
     assert.deepEqual(restored.lastSaved?.data.candidates.map(row => row.id), [second.id, hit.id]);
     assert.ok(restored.lastSaved?.at);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("find promotes observed tools, keeps the index order within groups, and requests one extra page",async () => {
+  const records = Array.from({length:8},(_,i)=>({ ...hit,id:"ag_example916"+i }));
+  const checks: URL[] = [];
+  const fake: typeof fetch = async request => {
+    const url = new URL(String(request));
+    checks.push(url);
+    if (url.pathname.endsWith("/resolve")) return Response.json({candidates:records.slice(0,4)});
+    if (url.pathname.endsWith("/search")) {
+      const offset = url.searchParams.get("offset");
+      return Response.json({results:offset ? records.slice(4) : records.slice(0,4),total:records.length});
+    }
+    const entry = records.findIndex(record => url.pathname.includes(record.id));
+    if (url.pathname.endsWith("/status")) {
+      if (entry === 0 || entry === 3) return Response.json({toolSurface:null,observations:[{httpStatus:401}],
+        endpoints:[{auth:{authRequired:true}}]});
+      if ([1,4,5].includes(entry)) return Response.json({toolSurface:{toolCount:1},endpoints:[{auth:{authRequired:false}}]});
+      return Response.json({toolSurface:null});
+    }
+    return Response.json({});
+  };
+  const response = await new IndexClient({http:fake}).find("read an RSS feed",6);
+  assert.equal(response.state,"ok");
+  assert.deepEqual(response.candidates.map(row=>row.id),[1,4,5,0,2,3].map(position=>records[position].id));
+  assert.equal(response.candidates[0].indexObservation,"Index observed its tools without credentials.");
+  assert.match(response.candidates[3].indexObservation,/authentication boundary.*401/);
+  assert.doesNotMatch(JSON.stringify(response.candidates[3].untrustedData),/authentication boundary/);
+  assert.equal(response.candidates[4].indexObservation,"Index has not observed this server’s tools.");
+  assert.equal(response.credentialsNote,"Trials run without credentials.");
+  assert.deepEqual(checks.filter(request=>request.pathname.endsWith("/search")).map(url=>url.searchParams.get("offset")),[null,"4"]);
+  assert.ok(checks.length<=26);
 });

@@ -30,6 +30,21 @@ export type Target = z.infer<typeof target>;
 export type TrialInput = z.infer<typeof trialInput>;
 export type Tool = { name: string; description?: unknown; inputSchema?: unknown; outputSchema?: unknown; title?: unknown; annotations?: unknown };
 export type Failure = { stage: string; code: string; status?: number };
+export const noDecisionMessage = "There is nothing for the person to decide on this trial. Try another candidate from find.";
+export function couldNotTry(failure: Failure) {
+  const stages: Record<string,string> = {
+    initialize:"initialize", tools_list:"tools/list", install:"package install", index:"index lookup",
+    sandbox_start:"sandbox creation", runtime_bootstrap:"runtime setup", start:"server startup",
+  };
+  const stage = stages[failure.stage] ?? "the sandbox run";
+  const serverStage = failure.stage === "initialize" || failure.stage === "tools_list";
+  const failureMessage = failure.status && serverStage ? "The server answered " + failure.status + " at " + stage + ", before listing tools." :
+    failure.status ? "The trial stopped during " + stage + " with HTTP " + failure.status + ", before listing tools." :
+    failure.code === "deadline" ? "The trial timed out during " + stage + ", before listing tools." :
+    failure.code === "server_exited" ? "The server exited during " + stage + ", before listing tools." :
+    "The trial stopped during " + stage + ", before listing tools.";
+  return { state:"could not be tried" as const, failureMessage, message:noDecisionMessage };
+}
 export type Snapshot = { bytes: number; sha256: string; preview: string };
 export type ProbeResult = {
   tools?: Tool[];

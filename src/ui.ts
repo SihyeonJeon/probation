@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { SERVICE_NAME, destinations, difference, probeSucceeded } from "./model.ts";
+import { SERVICE_NAME, destinations, difference, noDecisionMessage, probeSucceeded } from "./model.ts";
 import type { Offer } from "./offer.ts";
 import type { Snapshot, TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
@@ -363,7 +363,7 @@ function recheckLine(pinned: Sheet, result?: Recheck | null) {
 }
 
 function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewDisplay) {
-  if (!sheet.surface) return '<p class="s">This trial has no tool surface to approve.</p>';
+  if (!sheet.surface) return '<p class="s">' + noDecisionMessage + '</p>';
   const value: Decision | null = sheet.decision;
   if (value) {
     return '<p class="decided">' + (value.decision === "approve" ? "Approved" : "Rejected") +
