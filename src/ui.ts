@@ -47,18 +47,32 @@ function sheetName(sheet: Sheet) {
   return sheet.candidate.untrustedData.name ?? "Candidate name unavailable";
 }
 function hashShort(hash: string) { return hash.slice(0, 4) + "…" + hash.slice(-2); }
-function summary(sheet: Sheet) {
-  if (sheet.failure) {
-    const f = sheet.failure;
-    const diagnostic = sheet.untrustedData?.diagnostic ?? "";
-    const text = f.code === "authentication_required" ? "Server answered " + (f.status ?? 401) + " at initialize." :
-      f.stage === "install" && /(?:E404|404 Not Found)/i.test(diagnostic) ? "Install failed: a dependency returned 404." :
-      f.stage === "index" ? "The index did not answer." : (failureText[f.code] ?? "The trial stopped during " + (stageNames[f.stage] ?? "sandbox execution")) + ".";
-    return { text, css: "differs" };
-  }
+function failureSentence(failure: NonNullable<Sheet["failure"]>, diagnostic = "") {
+  const { code, stage, status } = failure;
+  return code === "authentication_required" ? "Server answered " + (status ?? 401) + " at initialize." :
+    stage === "install" && /(?:E404|404 Not Found)/i.test(diagnostic) ? "Install failed: a dependency returned 404." :
+    stage === "index" ? "The index did not answer." : (failureText[code] ?? "The trial stopped during " + (stageNames[stage] ?? "sandbox execution")) + ".";
+}
+function failedProbe(sheet: Sheet) { return sheet.calls.items.find(call => call.status !== "ok"); }
+function pageHost(url: unknown) {
+  if (typeof url !== "string") return;
+  try { return new URL(url).hostname || undefined; } catch { return; }
+}
+function extraContactedHosts(sheet: Sheet) {
+  const defaults = sheet.target ? new Set(destinations(sheet.target, [])) : new Set();
+  return (sheet.network.items ?? []).map(hit => hit.host).filter(host => !defaults.has(host));
+}
+function recentFinding(sheet: Sheet) {
+  if (sheet.failure && !sheet.surface) return { text: failureSentence(sheet.failure, sheet.untrustedData?.diagnostic), css: "differs" };
+  const failed = failedProbe(sheet);
+  if (failed) return { text: failed.tool + " returned " + failed.status + ".", css: "differs" };
   const diff = sheet.difference;
   if (diff && diff.indexedOnly.length) return { text: diff.indexedOnly.length + " indexed tools were missing from the trial.", css: "differs" };
   if (diff && (diff.trialOnly.length || diff.changed.length)) return { text: "Tools differ from the index.", css: "differs" };
+  const requested = new Set(sheet.calls.items.map(call => pageHost(call.arguments?.url)).filter(Boolean));
+  if (requested.size && extraContactedHosts(sheet).some(host => !requested.has(host))) {
+    return { text: "Contacted a host beyond the page asked for.", css: "differs" };
+  }
   if (diff) return { text: "Tools match the index.", css: "agrees" };
   return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
@@ -68,10 +82,10 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
   const names = new Map(recent.filter(sheet => sheet.candidate.untrustedData.name).map(sheet => [sheet.candidateId, sheetName(sheet)]));
   const rows = await Promise.all(recent.map(async sheet => {
     const decision = (await core.decision(sheet.id)).decision;
-    const finding = summary(sheet);
+    const finding = recentFinding(sheet);
     return '<tr class="row-link">' + cell("Candidate", '<a href="/t/' + attr(sheet.id) + '">' + quote(names.get(sheet.candidateId) ?? sheetName(sheet)) +
       '</a><span class="sub">' + escape(status(sheet)) + (sheet.target && sheet.target.kind !== "remote" ? ", version " + quote(sheet.target.version) : "") + "</span>") +
-      cell("Need", escape(sheet.need)) + cell("Finding", finding.text, finding.css) +
+      cell("Need", escape(sheet.need)) + cell("Finding", escape(finding.text), finding.css) +
       cell("Decision", decision ? (decision.decision === "approve" ? "Approved" : "Rejected") : sheet.surface ? "Waiting" : "") +
       cell("Run time", seconds(sheet.timeline.sandboxMs), "num") + "</tr>";
   }));
@@ -177,7 +191,7 @@ function recheckLine(pinned: Sheet, result?: Recheck | null) {
   const { trial, state } = result;
   if (state === "unavailable" || !trial.surface) {
     return '<p class="how"><span class="differs">Recheck did not finish.</span> ' +
-      escape(trial.failure ? summary(trial).text : "The server did not return a tool surface.") + "</p>";
+      escape(trial.failure ? failureSentence(trial.failure, trial.untrustedData?.diagnostic) : "The server did not return a tool surface.") + "</p>";
   }
   const timing = "Rechecked on " + utc(trial.finishedAt) + " in " + seconds(trial.timeline.elapsedMs) + ".";
   const updated = trial.surface.untrustedData.tools;
@@ -234,6 +248,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const findings: string[] = [];
   const finding = (label: string, fact = "", style = "agrees") =>
     findings.push('<li><span class="' + style + '">' + label + "</span>" + (fact ? " " + fact : "") + "</li>");
+  const failed = failedProbe(sheet);
+  if (failed) finding("The probe call failed.", quote(failed.tool) + " returned " + quote(failed.status) + ".", "differs");
   if (sheet.difference) {
     const diff = sheet.difference;
     if (diff.indexedOnly.length || diff.trialOnly.length || diff.changed.length) {
@@ -241,16 +257,12 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     } else finding("Agrees with the index.", "Both observations list " + indexed.length + (indexed.length === 1 ? " tool." : " tools."));
   }
   const fetch = sheet.calls.items.find(item => item.tool === "fetch_url" && item.status === "ok");
-  const call = sheet.calls.items.find(item => {
-    const url = item.arguments?.url;
-    if (typeof url !== "string") return false;
-    try { return !sheet.network.items?.some(hit => hit.host === new URL(url).hostname); } catch { return false; }
-  });
-  const registries = sheet.target ? new Set(destinations(sheet.target, [])) : new Set();
-  const additionalHosts = (sheet.network.items ?? []).map(hit => hit.host).filter(host => !registries.has(host));
-  if (call && additionalHosts.length) {
-    const askedHost = new URL(String(call.arguments?.url)).hostname;
-    const action = call.tool === "fetch_url" ? "fetch " + quote(askedHost) : "run " + quote(call.tool) + " for " + quote(askedHost);
+  const missing = sheet.calls.items.map(item => ({ tool: item.tool, host: pageHost(item.arguments?.url) }))
+    .find(call => call.host && !sheet.network.items?.some(hit => hit.host === call.host));
+  const additionalHosts = extraContactedHosts(sheet);
+  if (missing && additionalHosts.length) {
+    const { tool, host: askedHost } = missing;
+    const action = tool === "fetch_url" ? "fetch " + quote(askedHost) : "run " + quote(tool) + " for " + quote(askedHost);
     finding("Contacted a host beyond the page asked for.", "The call to " + action + " went to " +
       additionalHosts.map(quote).join(", ") + ". The sandbox never contacted " + quote(askedHost) + ".", "differs");
   } else if (additionalHosts.length) {
@@ -311,7 +323,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(stage => (stage.name === "call_" + index || (index === 0 && stage.name === "probe")))?.ms ?? end) + item.ms);
     timeline.push(stageRow(item.tool + (item.status === "ok" ? " returned" : " finished"), end));
   }
-  if (sheet.failure) timeline.push(stageRow(summary(sheet).text, Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
+  if (sheet.failure) timeline.push(stageRow(failureSentence(sheet.failure, sheet.untrustedData?.diagnostic),
+    Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
   if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.stages.findLast(stage => stage.name === "destroyed")?.ms ?? sheet.timeline.sandboxMs));
   const receipt = sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : sheet.receipt.state === "verification_timeout"
