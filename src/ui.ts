@@ -124,17 +124,21 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
 
+const gateScope = "Probation checks the approved tool list on every call it forwards. Calls sent another way are outside this check, and a matching list can miss implementation changes that replaying a probe may reveal.";
+
 export async function renderConnect(origin: string, github?: string, credentials?: {agent:string; review:string}, npmEnabled?: boolean) {
   const config = credentials && JSON.stringify({ mcpServers: {
     probation: { type: "http", url: origin + "/mcp", headers: { Authorization: "Bearer " + credentials.agent } },
   } }, null, 2);
+  const managed = JSON.stringify({ allowManagedMcpServersOnly:true, allowedMcpServers:[{serverUrl:origin+"/mcp"}] },null,2);
   const content = '<h1 class="sheet">Connect an agent</h1>' +
     '<p class="how">Create a workspace for your agent. It can trial servers and call those you approve through Probation. You decide in your inbox.</p>' +
-    '<p class="how">Approval governs calls sent through Probation. A matching tool list leaves changes to the server behind it undetected.</p>' +
+    '<p class="how">' + gateScope + '</p>' +
     '<p class="how">' + (npmEnabled ? "Each npm call starts a fresh sandbox. A Web Fetch call took about 32 seconds." : "Use through Probation is limited to remote endpoints.") + '</p>' +
-    (credentials ? '<h2>Agent token</h2><p class="s">Copy the token or configuration. This page displays them once.</p><pre class="connect" id="agent-token">' +
-      escape(credentials.agent) + '</pre><h2>MCP client configuration</h2><pre class="connect">' + escape(config) +
-      '</pre><h2>Reviewer link</h2><p class="s">Keep this link to open your inbox from another browser. Anyone with it can decide for this workspace.</p>' +
+    (credentials ? '<h2>Agent token</h2><p class="s">Give this token to your agent. This page shows it once.</p><pre class="connect" id="agent-token">' +
+      escape(credentials.agent) + '</pre><h2>MCP client configuration</h2><p class="s">Give this configuration to your agent or add it to its MCP client.</p><pre class="connect" id="agent-config">' + escape(config) +
+      '</pre><h2>Claude Code managed allowlist</h2><p class="s">Put this in a managed settings source to allow only Probation among servers Claude Code checks against the allowlist. Some managed and built-in servers are exempt. <a href="https://code.claude.com/docs/en/managed-mcp">See Claude Code’s managed MCP documentation</a>.</p><pre class="connect">' +
+      escape(managed) + '</pre><h2>Reviewer link</h2><p class="s">Keep this link yourself to open your inbox from another browser. Anyone with it can decide for this workspace.</p>' +
       '<pre class="connect"><a id="reviewer-link" href="' + escape(origin + "/inbox#review=" + credentials.review) + '">' +
       escape(origin + "/inbox#review=" + credentials.review) + '</a></pre><p class="how"><a href="/inbox">Open your inbox</a></p>' :
       '<form method="post" action="/connect"><button class="primary" type="submit">Create workspace</button></form><p class="how"><a href="/inbox">Open your inbox</a></p>');
@@ -154,7 +158,8 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
     '<p class="s" id="review-open">Open your reviewer link to enter your inbox. You can <a href="/connect">create a workspace</a> to get a link.</p>' });
   const format = (label:string, selected: Inbox) => {
     const rows = selected.map(row => {
-      const pinned = row.pin ? quote(row.pin.hash) : "—";
+      const pinned = row.pin ? '<td data-label="Pinned surface" class="mono" title="' + escape(row.pin.hash) + '">' +
+        escape(hashShort(row.pin.hash)) + '</td>' : cell("Pinned surface","—","mono");
       const last = row.uses.findLast(use => use.surface !== "unchecked");
       const review = row.state === "held" && row.pin && row.held ?
         '<div class="sub">' + changeText(row.pin.tools,row.held.tools) + '</div><form class="decision" method="post" action="/inbox/hold">' +
@@ -162,7 +167,7 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
         '"><div class="actions"><button class="primary" name="action" value="approve">Approve the new surface</button>' +
         '<button class="plain" name="action" value="stop">Stop using</button></div></form>' : "";
       return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a>') +
-        cell("Pinned surface",pinned) + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
+        pinned + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
         cell("State",escape(row.state) + review,row.state === "held" ? "differs" : row.state === "in use" ? "agrees" : "") + '</tr>';
     });
     return heading(label) + (rows.length ? table(["Trial","Pinned surface","Last gateway check","State"],rows.join("")) :
@@ -172,17 +177,20 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
     format("Awaiting a decision",entries.filter(row => row.state === "waiting")) +
     format("Approved servers",entries.filter(row => row.state === "in use" || row.state === "held")) +
     format("Rejected or stopped",entries.filter(row => row.state === "rejected" || row.state === "stopped")) +
-    (entries.some(row => row.candidateId === "ag_probationdemo") ? '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' : "");
+    (entries.some(row => row.candidateId === "ag_probationdemo") ?
+      '<p class="s">Change the tool list of Probation’s own demonstration server to see how a call is held.</p>' +
+      '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' : "");
   return template("sheet",{ content, github:gitHub(github) });
 }
 
 function useTable(items: Use[]) {
   const snapshot = (value?: Use["untrustedData"]["result"]) => value ?
     '<span class="sub">' + value.bytes + ' bytes · sha256 ' + quote(value.sha256) + '</span><p class="quoted">' + escape(value.preview) + '</p>' : "—";
-  return heading("Use", "Gateway checks for calls sent through Probation. Arguments and results are shown as data.") +
-    (items.length ? table(["Time","Tool","Surface","Outcome","Duration","Arguments","Result"], [...items].reverse().map(use =>
+  return heading("Use", gateScope) +
+    (items.length ? table(["Time","Tool","Surface","Checked in","Outcome","Duration","Arguments","Result"], [...items].reverse().map(use =>
       '<tr>' + cell("Time",utc(use.at)) + cell("Tool",quote(use.tool)) +
       cell("Surface",escape(use.surface),use.surface === "matches" ? "agrees" : use.surface === "changed" ? "differs" : "") +
+      cell("Checked in",use.location === "service" ? "Probation" : use.location === "sandbox" ? "Sandbox" : "—") +
       cell("Outcome",escape(use.status === "pending" ? "Pending" : (use.forwarded ? "Forwarded" : "Refused") + " · " + use.status)) +
       cell("Duration",seconds(use.ms),"num") + cell("Arguments",snapshot(use.untrustedData.arguments)) +
       cell("Result",snapshot(use.untrustedData.result)) + '</tr>').join(""),"Duration") : '<p class="s">No calls through Probation yet.</p>');

@@ -123,6 +123,7 @@ export type Settings = {
   publicProbes?: Record<string, z.infer<typeof trialInput>["calls"]>; publicHosts?: Record<string,string[]>; hourlyCap?: number;
   claimDemo?: () => Promise<(() => Promise<void>) | null>; github?: string; cronKey?: string; warm?: () => Promise<unknown>;
   npmEnabled?: boolean;
+  remote?: ReturnType<typeof import("./remote-gateway.ts").remoteGateway>;
 };
 function stream(response: ServerResponse) {
   response.writeHead(200, {
@@ -141,7 +142,7 @@ export function handler(core: Core, settings: Settings) {
   const offers = trialOffers(secret);
   const origin = new URL(settings.publicUrl);
   const tokens = workspaceTokens(secret);
-  const workspaces = new Workspaces(core, settings.npmEnabled);
+  const workspaces = new Workspaces(core, settings.npmEnabled, settings.remote);
   const reviewerCookie = "probation_workspace";
   const issueCookie = (response: ServerResponse, token: string) => response.setHeader("Set-Cookie", reviewerCookie + "=" + token +
     "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400" + (origin.protocol === "https:" ? "; Secure" : ""));

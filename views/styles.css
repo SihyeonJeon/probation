@@ -37,7 +37,7 @@ h2{font:600 22px/1.25 var(--sans);margin:56px 0 4px}
 button.primary,a.primary{display:inline-block;height:52px;padding:0 24px;border:1px solid var(--ink);border-radius:4px;background:var(--ink);color:#fff;font:500 17px/50px var(--sans);text-decoration:none;cursor:pointer;white-space:nowrap}
 button.primary:hover,a.primary:hover{background:#333;border-color:#333}
 button.primary:disabled{background:#8A8A8A;border-color:#8A8A8A;cursor:default}
-button.plain{height:52px;padding:0 24px;border:1px solid var(--ink);border-radius:4px;background:#fff;color:var(--ink);font:500 17px/50px var(--sans);cursor:pointer}
+button.plain{height:52px;padding:0 24px;border:1px solid var(--ink);border-radius:4px;background:#fff;color:var(--ink);font:500 17px/50px var(--sans);cursor:pointer;white-space:nowrap}
 button.plain:hover{background:#F2F2F2}
 .presets{margin:16px 0 0;font:400 16px/1.9 var(--sans);color:var(--ink-2)}
 .presets a{margin-right:20px;white-space:nowrap}

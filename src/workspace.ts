@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
 import { canonical, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
+import type { remoteGateway } from "./remote-gateway.ts";
 
 export const legacyWorkspace = "00000000-0000-4000-8000-000000000001";
 export const demoCandidate = "ag_probationdemo";
@@ -25,6 +26,7 @@ export function workspaceTokens(secret: string) {
 }
 export type Use = {
   at: string; tool: string; ms: number; checkMs?: number; status: string;
+  location?: "service" | "sandbox";
   surface: "matches" | "changed" | "unavailable" | "unchecked"; forwarded: boolean;
   untrustedData: { arguments: Snapshot; result?: Snapshot };
 };
@@ -52,7 +54,10 @@ const nextMessage = "Ask the person to decide in their Probation inbox. Give the
 export class Workspaces {
   private readonly core: Core;
   private readonly npmEnabled: boolean;
-  constructor(core: Core, npmEnabled = false) { this.core = core; this.npmEnabled = npmEnabled; }
+  private readonly remote?: ReturnType<typeof remoteGateway>;
+  constructor(core: Core, npmEnabled = false, remote?: ReturnType<typeof remoteGateway>) {
+    this.core = core; this.npmEnabled = npmEnabled; this.remote = remote;
+  }
   private busy = new Set<string>();
   async locked<T>(id: string, run: () => Promise<T>) {
     if (this.busy.has(id)) throw new ServiceError(409, "This workspace is busy. Try again after its current request finishes.");
@@ -253,11 +258,20 @@ export class Workspaces {
         } else {
           use.surface = "unavailable";
           const checkStart = performance.now();
-          const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: sheet.extraHosts,
-            expectedTools: entry.pin.tools });
+          const direct = entry.target.kind === "remote" ? this.remote : undefined;
+          use.location = direct ? "service" : "sandbox";
+          let probe: ProbeResult;
+          let sandboxComplete = true;
+          if (direct && entry.target.kind === "remote") probe = await direct(entry.target.url,entry.pin.hash,call);
+          else {
+            const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: sheet.extraHosts,
+              expectedTools: entry.pin.tools });
+            probe = run.probe;
+            sandboxComplete = run.cleanup === "destroyed";
+          }
           use.checkMs = Math.round(performance.now() - checkStart);
-          const tools = run.probe.tools;
-          result = run.probe.calls[0];
+          const tools = probe.tools;
+          result = probe.calls[0];
           use.forwarded = result?.attempted ?? (result !== undefined && result.status !== "tool_missing");
           if (tools && sha(normalize(tools)) !== entry.pin.hash) {
             use.surface = "changed";
@@ -269,7 +283,7 @@ export class Workspaces {
             reason = "The surface changed. Ask the person to review it in their Probation inbox.";
           } else if (tools) {
             use.surface = "matches";
-            if (!result || run.cleanup !== "destroyed") reason = "The gateway did not complete the request.";
+            if (!result || !sandboxComplete) reason = "The gateway did not complete the request.";
           } else {
             reason = "The gateway could not check the pinned surface.";
           }
@@ -284,7 +298,8 @@ export class Workspaces {
       use.ms = Math.round(performance.now() - start);
       await this.core.workspaceStore.put("use-end",event,use);
       return { status: use.status, reason, changes: changes && { untrustedData: changes },
-        check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, sandboxMs: use.checkMs, toolMs: result?.ms },
+        check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, location: use.location,
+          checkMs: use.checkMs, sandboxMs: use.location === "sandbox" ? use.checkMs : undefined, toolMs: result?.ms },
         untrustedData: reason ? undefined : result?.untrustedData };
     });
   }

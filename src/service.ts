@@ -12,6 +12,7 @@ import { RecordedStore } from "./recorded-store.ts";
 import { RuntimeStore } from "./runtime-store.ts";
 import { z } from "zod";
 import { trialInput } from "./model.ts";
+import { remoteGateway } from "./remote-gateway.ts";
 
 export async function createService(env = process.env, serverless = false) {
   const port = Number(env.PORT ?? 3000);
@@ -103,7 +104,7 @@ export async function createService(env = process.env, serverless = false) {
   if (github && (github.origin !== "https://github.com" || github.username || github.password)) throw new Error("Use a GitHub HTTPS URL.");
   const serve = handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID ?? store.sampleId, trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,
     offerSecret: env.TRIAL_OFFER_SECRET ?? (serverless ? required("TRIAL_OFFER_SECRET") : undefined), publicProbes, publicHosts, github: github?.href, cronKey: env.CRON_SECRET, warm,
-    hourlyCap, npmEnabled: provider === "sandcovery" && env.SANDCOVERY_EGRESS !== "provider",
+    hourlyCap, remote: remoteGateway(), npmEnabled: provider === "sandcovery" && env.SANDCOVERY_EGRESS !== "provider",
     claimDemo: liveStore instanceof BlobStore ? () => liveStore.acquireDemo(hourlyCap, concurrent) : undefined });
   return { serve, port, listen, publicUrl, warm };
 }
