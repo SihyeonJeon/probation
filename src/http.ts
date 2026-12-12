@@ -338,7 +338,7 @@ export function handler(core: Core, settings: Settings) {
           if (sheet.state === "running") response.setHeader("Refresh", "2");
           const recheck = sheet.state === "finished" && sheet.decision?.decision === "approve"
             ? await core.getRecheck(id) : null;
-          const use = owner && (ownsReview || workspace === owner) ? (await workspaces.state(owner)).trials[id]?.uses : undefined;
+          const use = owner && (ownsReview || workspace === owner) ? await workspaces.uses(id) : undefined;
           return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck, use,
             agentStarted: core.recordedByAgent(id) }));
         }

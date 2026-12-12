@@ -39,7 +39,7 @@ export class RecordedStore implements EvidenceStore {
   }
 
   async get<T>(kind: Kind, id: string): Promise<T | null> {
-    if (kind === "workspace" || kind === "hold") return this.live.get<T>(kind, id);
+    if (kind !== "sheet" && kind !== "decision" && kind !== "recheck") return this.live.get<T>(kind, id);
     const record = this.records.find(record => record.sheet.id === id);
     if (record) return (record[kind] ?? null) as T | null;
     const trial = this.records.find(record => record.recheck?.trial.id === id)?.recheck?.trial;

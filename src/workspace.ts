@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
 import { canonical, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+import type { Kind } from "./store.ts";
 
 export const legacyWorkspace = "00000000-0000-4000-8000-000000000001";
 export const demoCandidate = "ag_probationdemo";
@@ -34,7 +35,13 @@ type Entry = {
   state: "waiting" | "in use" | "held" | "rejected" | "stopped";
   pin?: Pin; held?: Surface; uses: Use[];
 };
-type Workspace = { trials: Record<string, Entry>; demoChanged?: boolean };
+type Transition = { pin: Pin } | { stopped: true };
+const trialLimit = 80;
+const useLimit = 100;
+const recordKey = (id: string, offset: number) => {
+  const hex = sha([id,offset]);
+  return [hex.slice(0,8),hex.slice(8,12),"4"+hex.slice(13,16),"a"+hex.slice(17,20),hex.slice(20,32)].join("-");
+};
 type Call = TrialInput["calls"][number];
 const describe = (value: unknown): Snapshot => {
   const text = canonical(value);
@@ -52,47 +59,81 @@ export class Workspaces {
     this.busy.add(id);
     try { return await run(); } finally { this.busy.delete(id); }
   }
-  async state(id: string): Promise<Workspace> {
-    const data = await this.core.workspaceStore.get<Workspace>("workspace", id) ?? { trials: {} };
-    await Promise.all(Object.values(data.trials).map(async entry => {
-      if (entry.state !== "in use" || !entry.pin) return;
-      const hold = await this.core.workspaceStore.get<Surface>("hold",entry.pin.generation);
-      if (hold) { entry.state = "held"; entry.held = hold; }
-    }));
-    return data;
+  private async records<T>(kind: Kind, id: string, limit: number) {
+    const values: T[] = [];
+    for (let offset = 0; offset < limit; offset++) {
+      const value = await this.core.workspaceStore.get<T>(kind,recordKey(id,offset));
+      if (!value) break;
+      values.push(value);
+    }
+    return values;
   }
-  private async save(id: string, data: Workspace) {
-    if (!await this.core.workspaceStore.put("workspace", id, data)) throw new ServiceError(409, "Workspace changes could not be saved.");
+  private async append(kind: Kind, id: string, offset: number, limit: number, value: unknown) {
+    for (; offset < limit; offset++) {
+      const key = recordKey(id,offset);
+      if (await this.core.workspaceStore.put(kind,key,value)) return key;
+    }
+    throw new ServiceError(429, "This workspace reached its record limit.");
+  }
+  async uses(id: string) {
+    const starts = await this.records<Use>("use-start",id,useLimit);
+    return Promise.all(starts.map(async (start,offset) =>
+      await this.core.workspaceStore.get<Use>("use-end",recordKey(id,offset)) ?? start));
+  }
+  private async entry(id: string, trial: string): Promise<Entry | null> {
+    const sheet = await this.core.get(trial);
+    if (!sheet || sheet.workspaceId !== id || sheet.state !== "finished") return null;
+    const entry: Entry = { id:trial, candidateId:sheet.candidateId, target:sheet.target,
+      name:sheet.candidate.untrustedData.name ?? sheet.candidateId, at:sheet.finishedAt, state:"waiting", uses:[] };
+    if (!sheet.decision) return entry;
+    if (sheet.decision.decision === "reject") { entry.state = "rejected"; return entry; }
+    if (!sheet.surface || sheet.decision.hash !== sheet.surface.hash) return entry;
+    let pin: Pin = { generation: trial, hash:sheet.surface.hash, tools:sheet.surface.untrustedData.tools };
+    for (let depth = 0; depth < useLimit; depth++) {
+      const store = this.core.workspaceStore;
+      const next = await store.get<Transition>("switch",pin.generation);
+      if (next && "stopped" in next) { entry.state = "stopped"; return entry; }
+      if (next) { pin = next.pin; continue; }
+      const held = await store.get<Surface>("hold",pin.generation);
+      return { ...entry, state: held ? "held" : "in use", pin, held:held ?? undefined };
+    }
+    return entry;
+  }
+  private async trialIds(id: string) {
+    const ids = await this.records<{id:string}>("workspace-trial",id,trialLimit);
+    const old = await this.core.workspaceStore.get<{ trials?: Record<string, Entry> }>("workspace",id);
+    return { slots: ids.length, ids: [...new Set([...ids.map(row => row.id),...Object.keys(old?.trials ?? {})])] };
   }
   async create() {
-    const id = randomUUID();
-    await this.save(id, { trials: {} });
-    return id;
+    return randomUUID();
   }
   async inbox(id: string) {
-    return Object.values((await this.state(id)).trials).sort((a,b) => b.at.localeCompare(a.at));
+    const { ids } = await this.trialIds(id);
+    const entries = await Promise.all(ids.map(async trial => {
+      const [entry,uses] = await Promise.all([this.entry(id,trial),this.uses(trial)]);
+      return entry && { ...entry, uses };
+    }));
+    return entries.filter(entry => entry !== null).sort((a,b) => b.at.localeCompare(a.at));
   }
   demoTarget(id: string) {
     return { kind: "remote" as const, url: this.core.applicationUrl + "/demo-mcp/" + id };
   }
   async flip(id: string) {
     return this.locked(id, async () => {
-      const data = await this.state(id);
-      data.demoChanged = true;
-      await this.save(id, data);
+      await this.core.workspaceStore.put("demo-change",id,{ changed:true });
     });
   }
   async demoSurface(id: string) {
-    return demoTools.slice(0, (await this.state(id)).demoChanged ? 2 : 1);
+    return demoTools.slice(0, await this.core.workspaceStore.get("demo-change",id) ? 2 : 1);
   }
   private sameTarget(entry: Entry, input: TrialInput) {
     return input.target ? canonical(entry.target) === canonical(input.target) : entry.candidateId === input.candidateId;
   }
   async trial(id: string, input: TrialInput) {
     return this.locked(id, async () => {
-      const data = await this.state(id);
-      const entries = Object.values(data.trials);
-      if (entries.length >= 80) throw new ServiceError(429, "This workspace reached its trial limit.");
+      const { ids, slots } = await this.trialIds(id);
+      const entries = (await Promise.all(ids.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
+      if (entries.length >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
       // An approval governs every invocation through Probation for this target, including probe requests.
       if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
         (entry.candidateId === input.candidateId || this.sameTarget(entry,input)))) {
@@ -118,9 +159,7 @@ export class Workspaces {
         this.sameTarget(entry,effective))) throw new ServiceError(409, "Use call for this server through Probation.");
       const { execution } = this.core.begin(effective, false, undefined, false, demo, id, expected);
       const sheet = await execution;
-      data.trials[sheet.id] = { id: sheet.id, candidateId: sheet.candidateId, target: sheet.target,
-        name: sheet.candidate.untrustedData.name ?? sheet.candidateId, at: sheet.finishedAt, state: "waiting", uses: [] };
-      await this.save(id, data);
+      await this.append("workspace-trial",id,slots,trialLimit,{id:sheet.id});
       return this.evidence(id, sheet.id);
     });
   }
@@ -133,15 +172,15 @@ export class Workspaces {
     const sheet = await this.core.get(trial);
     if (!sheet || (sheet.workspaceId && sheet.workspaceId !== legacyWorkspace && sheet.workspaceId !== id)) throw new ServiceError(404, "Trial not found.");
     if (!sheet.workspaceId || (sheet.workspaceId === legacyWorkspace && id !== legacyWorkspace)) return sheet;
-    const entry = (await this.state(sheet.workspaceId)).trials[trial];
-    return { ...sheet, use: entry?.uses, workspaceState: entry?.state,
+    const [entry,use] = await Promise.all([this.entry(sheet.workspaceId,trial),this.uses(trial)]);
+    return { ...sheet, use, workspaceState: entry?.state,
       ...(sheet.state === "finished" ? { next: { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
         message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." : nextMessage } } : {}) };
   }
   async decision(id: string | undefined, trial: string) {
     const sheet = await this.evidence(id,trial);
     if (!("workspaceState" in sheet)) return this.core.decision(trial);
-    const entry = (await this.state(id!)).trials[trial];
+    const entry = await this.entry(id!,trial);
     const value = await this.core.decision(trial);
     return { id: trial, decision: entry?.state === "in use" && entry.pin && value.decision
       ? { ...value.decision, hash: entry.pin.hash }
@@ -150,31 +189,23 @@ export class Workspaces {
   async review(id: string, trial: string, decision: "approve" | "reject", note: string) {
     return this.locked(id, async () => {
       const sheet = await this.owned(id, trial);
-      const data = await this.state(id);
-      const entry = data.trials[trial];
+      const entry = await this.entry(id,trial);
       if (!entry || entry.state !== "waiting" || sheet.state !== "finished") throw new ServiceError(409, "This trial is no longer awaiting a decision.");
-      if (decision === "approve" && Object.values(data.trials).some(row => row.id !== trial &&
+      if (decision === "approve" && (await this.inbox(id)).some(row => row.id !== trial &&
           ["in use","held","stopped"].includes(row.state) && canonical(row.target) === canonical(entry.target))) {
         throw new ServiceError(409, "Review the existing approval in your inbox.");
       }
-      const saved = sheet.decision?.decision === decision ? sheet.decision : await this.core.review(trial, decision, note);
-      entry.state = decision === "approve" ? "in use" : "rejected";
-      if (decision === "approve" && sheet.surface) entry.pin = { hash: sheet.surface.hash,
-        tools: sheet.surface.untrustedData.tools, generation: randomUUID() };
-      await this.save(id,data);
-      return saved;
+      return this.core.review(trial, decision, note);
     });
   }
   async reviewHold(id: string, trial: string, action: "approve" | "stop", hash: string) {
     return this.locked(id, async () => {
-      const data = await this.state(id);
-      const entry = data.trials[trial];
-      if (entry?.state !== "held" || !entry.held || entry.held.hash !== hash)
+      const entry = await this.entry(id,trial);
+      if (entry?.state !== "held" || !entry.pin || !entry.held || entry.held.hash !== hash)
         throw new ServiceError(409, "Open the current held surface in your inbox.");
-      if (action === "approve") entry.pin = { ...entry.held, generation: randomUUID() };
-      entry.state = action === "approve" ? "in use" : "stopped";
-      delete entry.held;
-      await this.save(id,data);
+      const next: Transition = action === "approve" ? { pin:{ ...entry.held, generation: randomUUID() } } : {stopped:true};
+      if (!await this.core.workspaceStore.put("switch",entry.pin.generation,next))
+        throw new ServiceError(409, "This surface already has a decision.");
     });
   }
   async recheck(id: string | undefined, trial: string, progress?: Parameters<Core["recheck"]>[1]) {
@@ -182,7 +213,7 @@ export class Workspaces {
     if (!sheet.workspaceId) return this.core.recheck(trial,progress);
     return this.locked(sheet.workspaceId, async () => {
       if (id !== sheet.workspaceId) throw new ServiceError(404, "Trial not found in this workspace.");
-      const entry = (await this.state(sheet.workspaceId!)).trials[trial];
+      const entry = await this.entry(sheet.workspaceId!,trial);
       if (entry?.state !== "in use" || !entry.pin) throw new ServiceError(409, "This server needs approval in the Probation inbox.");
       return this.core.recheck(trial,progress,entry.pin.tools);
     });
@@ -196,20 +227,18 @@ export class Workspaces {
   async call(id: string, trial: string, call: Call) {
     return this.locked(id, async () => {
       const sheet = await this.owned(id,trial);
-      const data = await this.state(id);
-      const entry = data.trials[trial];
+      const entry = await this.entry(id,trial);
       if (!entry) throw new ServiceError(404, "Trial not found in this workspace.");
-      if (entry.uses.length >= 100) throw new ServiceError(429, "This trial reached its use record limit.");
-      const outstanding = entry.uses.at(-1);
+      const uses = await this.uses(trial);
+      const outstanding = uses.at(-1);
       if (outstanding?.status === "pending" && Date.now() - Date.parse(outstanding.at) < 300000)
         throw new ServiceError(409, "A call is already in progress for this trial.");
       const start = performance.now();
       const use: Use = { at: new Date().toISOString(), tool: call.tool, ms: 0, status: "refused",
         surface: "unchecked", forwarded: false, untrustedData: { arguments: describe(call.arguments) } };
       // Publish the attempted operation before sending the call so an interrupted run has a record.
-      entry.uses.push(use);
       use.status = "pending";
-      await this.save(id,data);
+      const event = await this.append("use-start",trial,uses.length,useLimit,use);
       let result: ProbeResult["calls"][number] | undefined;
       let changes: ReturnType<typeof difference> | undefined;
       let reason: string | undefined;
@@ -253,7 +282,7 @@ export class Workspaces {
         reason = error instanceof ServiceError ? error.message : "The gateway did not complete the request.";
       }
       use.ms = Math.round(performance.now() - start);
-      await this.save(id,data);
+      await this.core.workspaceStore.put("use-end",event,use);
       return { status: use.status, reason, changes: changes && { untrustedData: changes },
         check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, sandboxMs: use.checkMs, toolMs: result?.ms },
         untrustedData: reason ? undefined : result?.untrustedData };

@@ -19,7 +19,7 @@ export class RuntimeStore extends FileStore {
   }
 
   override async put(kind: Kind, id: string, value: unknown) {
-    if ((kind === "decision" || kind === "hold") && await this.get(kind, id)) return false;
+    if (kind !== "recheck" && kind !== "workspace" && await this.get(kind, id)) return false;
     if (!await super.put(kind, id, value)) return false;
     const encoded = gzipSync(JSON.stringify(value)).toString("base64");
     await this.cache.set(kind + "-" + id, encoded, { ttl: lifetime });

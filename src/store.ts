@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sheetId } from "./model.ts";
 
-export type Kind = "sheet" | "decision" | "recheck" | "workspace" | "hold";
+export type Kind = "sheet" | "decision" | "recheck" | "workspace" | "hold" | "workspace-trial" | "switch" | "use-start" | "use-end" | "demo-change";
 export interface EvidenceStore {
   archived?(id: string): boolean;
   recordedByAgent?(id: string): boolean;
