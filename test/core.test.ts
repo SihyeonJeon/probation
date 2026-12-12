@@ -111,6 +111,27 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.match(preview, /Both list 2 tools under the same names; 1 has a different description or input schema\./);
     assert.match(preview, /Yes, changed<span class="sub">description<\/span>/);
     assert.match(preview, /Short preview<\/p><span class="sub">21267 bytes · sha256/);
+    assert.match(preview, /Remote endpoint: no process ran in the sandbox/);
+    const observedNpm = { ...probe, decision: null, target: { kind: "npm" as const, name: "example", version: "1.0.0" },
+      network: { ...probe.network, refused: { items: [
+        { host: "outside.example", stage: "initialize" }, { host: "outside.example", stage: "tools_list" },
+      ], truncated: false, method: "Direct traffic rejected by the firewall is outside this view." } },
+      files: { ...probe.files, planted: { complete: true, method: "Test data.",
+        items: [{ path: ".env", opened: true, accessed: false }] } },
+    };
+    const observedHtml = sheetFragment(observedNpm);
+    assert.match(observedHtml, /Tried to reach hosts outside the allowlist/);
+    assert.match(observedHtml, /Opened a planted credential file/);
+    assert.match(observedHtml, /Hosts refused/);
+    assert.match(observedHtml, /outside\.example<\/td><td[^>]*>Initialize and tools\/list<\/td><td[^>]*>2<\/td>/);
+    const legacy = sheetFragment({ ...observedNpm, network: { ...observedNpm.network, refused: undefined },
+      files: { ...observedNpm.files, planted: undefined } });
+    assert.doesNotMatch(legacy, /refused|planted credential/i);
+    const clean = sheetFragment({ ...observedNpm, network: { ...observedNpm.network, refused: { ...observedNpm.network.refused, items: [] } },
+      files: { ...observedNpm.files, planted: { ...observedNpm.files.planted, items: [] } } });
+    assert.match(clean, /No refused connection attempts/);
+    assert.match(clean, /Did not open the planted credential files/);
+    assert.doesNotMatch(clean, /Hosts refused/);
     const path = base + "/t/" + probe.id;
     const reviewPage = await fetch(path);
     assert.equal(reviewPage.headers.get("Referrer-Policy"), "same-origin");

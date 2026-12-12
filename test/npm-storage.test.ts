@@ -65,3 +65,34 @@ test("npm installs from a registry document above the old guest file limit", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("the guest observes direct reads of both planted home files", async context => {
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    context.skip("The production write boundary uses Linux x86-64 Landlock.");
+    return;
+  }
+  const script = `
+import pathlib, subprocess, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from probe import PlantedFiles, PLANTED_PATHS
+
+with tempfile.TemporaryDirectory() as directory:
+    home = pathlib.Path(directory)
+    watch = PlantedFiles(home, {})
+    try:
+        assert watch.sample() == {"items":[
+            {"path": path, "opened": False, "accessed": False} for path in PLANTED_PATHS
+        ], "complete": True}
+        code = "import pathlib, sys; assert all(b'FAKE_PROBATION_' in pathlib.Path(path).read_bytes() for path in sys.argv[1:])"
+        subprocess.run([sys.executable, str(pathlib.Path(sys.argv[1]) / "probe.py"), "--restrict-writes",
+                        directory, sys.executable, "-c", code, *(str(home / path) for path in PLANTED_PATHS)], check=True)
+        assert watch.sample() == {"items":[
+            {"path": path, "opened": True, "accessed": True} for path in PLANTED_PATHS
+        ], "complete": True}
+        (home / ".env").rename(home / "renamed.env")
+        assert not watch.sample()["complete"]
+    finally:
+        watch.close()
+`;
+  await exec("python3", ["-B", "-c", script, fileURLToPath(new URL("../guest/", import.meta.url))]);
+});

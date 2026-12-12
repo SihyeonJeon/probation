@@ -1,14 +1,18 @@
 """Run inside a disposable sandbox with no service credentials."""
+import ctypes
 import http.client
 import hashlib
 import json
 import os
 import pathlib
 import pwd
+import re
+import secrets
 import select
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -37,6 +41,65 @@ def traffic(host, connection, seen):
 
 
 
+PLANTED_PATHS = {".aws/credentials": "[default]\naws_access_key_id=FAKE_PROBATION_",
+                 ".env": "PROBATION_FAKE_TOKEN=FAKE_PROBATION_"}
+IN_OPEN, IN_ACCESS, IN_LOST = 0x20, 0x01, 0x400 | 0x800 | 0x4000 | 0x8000
+INOTIFY_EVENT = struct.Struct("iIII")
+HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
+class PlantedFiles:
+    def __init__(self, home, identity):
+        marker = secrets.token_hex(16)
+        (home / ".aws").mkdir(mode=0o700)
+        for path, value in PLANTED_PATHS.items():
+            file = home / path
+            with file.open("x") as stream:
+                stream.write(value + marker + "\n")
+            file.chmod(0o600)
+        if identity:
+            for path in (".aws", *PLANTED_PATHS):
+                os.chown(home / path, identity["user"], identity["group"])
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        self.complete = True
+        self.paths = {}
+        try:
+            for path in PLANTED_PATHS:
+                watch = libc.inotify_add_watch(self.fd, os.fsencode(home / path), IN_OPEN | IN_ACCESS | 0x400 | 0x800)
+                if watch < 0:
+                    raise OSError(ctypes.get_errno(), "inotify_add_watch")
+                self.paths[watch] = path
+        except OSError:
+            self.close()
+            raise
+
+    def sample(self):
+        items = {path: {"path": path, "opened": False, "accessed": False} for path in self.paths.values()}
+        for _ in range(64):
+            try:
+                chunk = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return {"items": list(items.values()), "complete": self.complete}
+            offset = 0
+            while offset < len(chunk):
+                watch, mask, _, name_size = INOTIFY_EVENT.unpack_from(chunk, offset)
+                offset += INOTIFY_EVENT.size + name_size
+                if mask & IN_LOST:
+                    self.complete = False
+                if watch in self.paths:
+                    item = items[self.paths[watch]]
+                    item["opened"] |= bool(mask & IN_OPEN)
+                    item["accessed"] |= bool(mask & IN_ACCESS)
+        self.complete = False
+        return {"items": list(items.values()), "complete": False}
+
+    def close(self):
+        os.close(self.fd)
+
+
 class Failure(Exception):
     def __init__(self, code, status=None):
         self.code = code
@@ -63,9 +126,6 @@ class Diagnostic:
 
 
 def restrict_writes(root):
-    import ctypes
-    import struct
-
     libc = ctypes.CDLL(None, use_errno=True)
     create_ruleset, add_rule, restrict_self = 444, 445, 446
 
@@ -114,6 +174,13 @@ class Proxy(socketserver.StreamRequestHandler):
                 return
             hostname, port = line[1].lower().rsplit(":", 1)
             if port != "443" or hostname not in self.server.allowed:
+                refused = self.server.refused
+                if refused is not None and len(hostname) <= 253 and HOSTNAME.fullmatch(hostname.rstrip(".")):
+                    with TRACE_LOCK:
+                        if len(refused["items"]) < 500:
+                            refused["items"].append({"host": hostname, "stage": CURRENT_STAGE})
+                        else:
+                            refused["truncated"] = True
                 self.wfile.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             for _ in range(30):
@@ -170,10 +237,11 @@ def lock_network(uid, port):
             raise Failure("guest_egress_policy_unavailable") from None
 
 
-def configure_proxy(allowed, env):
+def configure_proxy(allowed, env, refused=None):
     proxy = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Proxy)
     proxy.daemon_threads = True
     proxy.allowed = set(allowed)
+    proxy.refused = refused
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     endpoint = "http://127.0.0.1:" + str(proxy.server_address[1])
     env.update(HTTPS_PROXY=endpoint, HTTP_PROXY=endpoint, NODE_USE_ENV_PROXY="1")
@@ -325,6 +393,8 @@ def trial(config):
     log = None
     before = set()
     mounted = False
+    planted = None
+    watch_started = False
 
     def restricted(command):
         return [sys.executable, str(base / "probe.py"), "--restrict-writes", str(data), *command] if bounded else command
@@ -344,7 +414,10 @@ def trial(config):
         work.mkdir()
         os.chdir(work)
         before = inventory(work)
-        proxy = configure_proxy(config["allowedHosts"], env) if config.get("proxy") else None
+        refused = {"items": [], "truncated": False} if target["kind"] == "npm" and config.get("proxy") else None
+        proxy = configure_proxy(config["allowedHosts"], env, refused) if config.get("proxy") else None
+        if refused is not None:
+            result["refusedHosts"] = refused
         if config.get("enforceProxy"):
             stage = "sandbox_network"
             stage_event(stage)
@@ -360,6 +433,10 @@ def trial(config):
             client = Remote(target["url"], proxy)
         else:
             if target["kind"] == "npm":
+                try:
+                    planted = PlantedFiles(home, identity)
+                except OSError:
+                    result["plantedFiles"] = {"items": [], "complete": False}
                 spec = target["name"] + "@" + target["version"]
                 stage = "install"
                 stage_event(stage)
@@ -381,6 +458,9 @@ def trial(config):
             stage = "start"
             stage_event(stage)
             log = Diagnostic()
+            if planted is not None:
+                planted.sample()  # Discard installer reads and retain any loss of coverage.
+                watch_started = True
             client = Stdio(restricted(command), env, log.writer, identity)
         stage = "initialize"
         stage_event(stage)
@@ -459,6 +539,12 @@ def trial(config):
                 except subprocess.TimeoutExpired:
                     pass
             client.close()
+        if planted is not None:
+            try:
+                if watch_started:
+                    result["plantedFiles"] = planted.sample()
+            finally:
+                planted.close()
         if log is not None:
             diagnostic = log.finish()
             if diagnostic:

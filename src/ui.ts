@@ -8,10 +8,14 @@ import type { Use, Workspaces } from "./workspace.ts";
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
   use?: Use[]; callTools?: { name: string }[] };
+type FollowUpCount = { label: string; targets: number; attempts: number };
 type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
     parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
+  npmFollowUp?: { dateKst: string; count: number; proxyObserved: number; watchComplete: number;
+    refusedTargets: number; attempts: number; opened: number; truncated: number;
+    publishers: FollowUpCount[]; phases: FollowUpCount[]; hosts: FollowUpCount[] };
   trials: { id: string; name: string; handle: string | null; kind: "npm" | "remote"; outcome: string;
     indexTools: number | null; sandboxTools: number | null; hosts: string[] }[];
 };
@@ -240,6 +244,24 @@ export async function renderSurvey(github?: string) {
     cell("Runs as", row.kind === "npm" ? "npm package" : "remote endpoint") + cell("Outcome", escape(row.outcome)) +
     cell("Index tools", escape(row.indexTools), "num") + cell("Sandbox tools", escape(row.sandboxTools), "num") +
     cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"], "survey-servers");
+  const follow = report.npmFollowUp;
+  const followUp = follow ? (() => {
+    const phases = follow.phases.map(row => ({ ...row, label: stageNames[row.label] ?? row.label }));
+    const rows = [
+      { label: "Had a refused connection attempt", targets: follow.refusedTargets + " / " + follow.proxyObserved, attempts: follow.attempts },
+      { label: "Opened a planted credential file", targets: String(follow.opened), attempts: null },
+      ...([["Publisher group", follow.publishers], ["Phase", phases], ["Host", follow.hosts]] as const)
+        .flatMap(([group, entries]) => entries.map(row => ({ ...row, label: group + " · " + row.label }))),
+    ];
+    return heading("npm follow-up", "On " + follow.dateKst + " KST, we ran the same " + follow.count +
+      " npm targets in registry-only Sandcovery Free sandboxes and sent initialize and tools/list without credentials. " +
+      "A proxy log was available for " + follow.proxyObserved + " runs. Direct traffic rejected by the firewall is outside this view. " +
+      "The file watch covered both planted home files from server start through listing in " + follow.watchComplete + " runs. " +
+      "It records open and read events without identifying the process. Host and phase counts can overlap." +
+      (follow.truncated ? " The refusal log reached its limit in " + follow.truncated + " runs." : "")) +
+      table(["Result", "Targets", "Attempts"], rows.map(row => "<tr>" + cell("Result", escape(row.label)) +
+        cell("Targets", escape(row.targets), "num") + cell("Attempts", escape(row.attempts), "num") + "</tr>").join(""), ["Targets", "Attempts"]);
+  })() : "";
   const correction = sample.npmRerunCount ?
     " We reran " + sample.npmRerunCount + " npm trials after a file-size limit in Probation's own sandbox stopped their installs." : "";
   const parts = sample.parts?.map(part => part.count + " on " + part.dateKst +
@@ -252,9 +274,10 @@ export async function renderSurvey(github?: string) {
     coverage + correction +
     " The npm allowlist permits only the npm registry." +
     " A package that loads its tool list from another host therefore lists fewer tools here than it would with that host allowed." +
-    " The proxy logs successful host contacts and omits refused attempts." +
+    (follow ? " The original pass logged successful host contacts. We ran the " + follow.count + " npm targets again on " +
+      follow.dateKst + " KST with refused attempts logged." : " The proxy logs successful host contacts and omits refused attempts.") +
     " Publisher groups use the npm scope, the package name for unscoped npm packages, or the remote hostname.";
-  return template("survey", { count: String(sample.count), method: escape(method), totals, candidates, github: gitHub(github) });
+  return template("survey", { count: String(sample.count), method: escape(method), totals, followUp, candidates, github: gitHub(github) });
 }
 
 export async function renderFind(need: string, github?: string) {
@@ -413,7 +436,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const diff = sheet.difference;
   const changed = new Map(diff?.changed.map(tool => [tool.name,tool.fields]));
   const finding = (label: string, fact = "", style = "agrees") =>
-    findings.push('<li><span class="' + style + '">' + label + "</span>" + (fact ? " " + fact : "") + "</li>");
+    findings.push("<li>" + (style ? '<span class="' + style + '">' + label + "</span>" : label) +
+      (fact ? " " + fact : "") + "</li>");
   for (const call of sheet.calls.items) {
     if (probeSucceeded(call.status) && call.status.endsWith("_output_omitted") && call.summary) {
       finding("The probe call succeeded.", quote(call.tool) + " returned " + Math.round(call.summary.bytes / 1000) +
@@ -446,6 +470,27 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     finding("Contacted hosts beyond the registry.", additionalHosts.map(quote).join(", ") + ".", "differs");
   }
   if (fetch && !fetch.status.endsWith("_output_omitted")) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
+  const refused = sheet.network.refused;
+  const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
+  for (const event of refused?.items ?? []) {
+    const row = refusedByHost.get(event.host) ?? { stages: new Set<string>(), count: 0 };
+    row.stages.add(event.stage);
+    row.count++;
+    refusedByHost.set(event.host, row);
+  }
+  if (refusedByHost.size) {
+    finding("Tried to reach hosts outside the allowlist.", [...refusedByHost.keys()].map(quote).join(", ") + ".", "differs");
+  } else if (refused) {
+    finding("No refused connection attempts.");
+  }
+  const planted = sheet.files.planted;
+  const opened = planted?.items.filter(file => file.opened).map(file => file.path) ?? [];
+  if (opened.length) finding("Opened a planted credential file.", opened.map(quote).join(", ") + ".", "differs");
+  else if (planted?.complete) finding("Did not open the planted credential files.");
+  if (planted && !planted.complete) finding("The planted file watch was incomplete.", "", "");
+  if (refused === null && sheet.target?.kind === "remote") {
+    finding("Remote endpoint: no process ran in the sandbox, so file reads and refused connections do not apply.", "", "");
+  }
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
   const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
@@ -472,12 +517,18 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     return "<tr>" + cell("Call", escape(call.tool + (call.arguments ? " " + JSON.stringify(call.arguments) : "")), "mono") +
       cell("Result", label + preview) + cell("Time", seconds(call.ms), "num") + "</tr>";
   }).join(""), "Time", "calls");
+  const during = (stages: Iterable<string>) => andList([...new Set([...stages].map(stage => stage.startsWith("call_")
+    ? sheet.calls.items[Number(stage.slice(5))]?.tool ?? "Probe call"
+    : stageNames[stage] ?? stage))].map(escape));
   const hosts = table(["Host", "During", "Connections"], (sheet.network.items ?? []).map(hit =>
     "<tr>" + cell("Host", escape(hit.host), "mono" + (hit.host === "gateway.pipeworx.io" && fetch ? " differs" : "")) +
-    cell("During", andList([...new Set((hit.stages ?? []).map(stage => stage.startsWith("call_")
-      ? sheet.calls.items[Number(stage.slice(5))]?.tool ?? "Probe call"
-      : stageNames[stage] ?? stage))].map(escape))) +
-    cell("Connections", String(hit.count), "num") + "</tr>").join(""), "Connections");
+    cell("During", during(hit.stages ?? [])) + cell("Connections", String(hit.count), "num") + "</tr>").join(""), "Connections");
+  const refusedTable = refused && refusedByHost.size
+    ? heading("Hosts refused", refused.method + (refused.truncated ? " The log reached its limit." : "")) +
+      table(["Host", "During", "Attempts"], [...refusedByHost].map(([host, hit]) => "<tr>" +
+        cell("Host", escape(host), "mono") + cell("During", during(hit.stages)) +
+        cell("Attempts", String(hit.count), "num") + "</tr>").join(""), "Attempts")
+    : "";
   const files = sheet.files.added === null ? "" : sheet.files.added.length
     ? '<pre class="quoted">' + escape(sheet.files.added.join("\n")) + "</pre>" : "<p>None.</p>";
   const timeline = [];
@@ -519,7 +570,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +
-    heading("Hosts contacted", sheet.network.method) + hosts +
+    heading("Hosts contacted", sheet.network.method) + hosts + refusedTable +
     heading("Files", "Files present in the working directory after the run and absent before it. Package caches are excluded. Reads and files removed during the run are outside this view.") + files +
     heading("Timeline") + '<ul class="stages">' + timeline.join("") + "</ul>" +
     (receipt ? heading("Receipt", "A signed record of this trial in the Wellknown receipt format.") + receipt : "");

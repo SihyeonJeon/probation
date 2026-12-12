@@ -59,6 +59,8 @@ export type ProbeResult = {
   files?: string[];
   destinations?: string[];
   networkEvents?: { host: string; stage: string; connection?: number; atMs?: number }[];
+  refusedHosts?: { items: { host: string; stage: string }[]; truncated: boolean };
+  plantedFiles?: { items: { path: string; opened: boolean; accessed: boolean }[]; complete: boolean };
   diagnostic?: string;
   installExitCode?: number;
   serverExitCode?: number;
