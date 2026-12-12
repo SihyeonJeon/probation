@@ -188,7 +188,8 @@ export function handler(core: Core, settings: Settings) {
       }
       if (get && path === "/inbox") {
         return send(response,reviewWorkspace ? 200 : 401,
-          await renderInbox(reviewWorkspace ? await workspaces.inbox(reviewWorkspace) : null,settings.github),"text/html; charset=utf-8");
+          await renderInbox(reviewWorkspace ? await workspaces.inbox(reviewWorkspace) : null,settings.github),
+          "text/html; charset=utf-8", "same-origin");
       }
       if (post && path === "/inbox/hold") {
         if (!reviewWorkspace) throw new ServiceError(401, "Open your reviewer link to enter the inbox.");

@@ -131,7 +131,9 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal((await mcp("approved",{})).length,0);
     assert.equal((await invoke(probed.id)).check.forwarded,false);
     assert.equal(forwarded,count);
-    const inbox=await (await fetch(base+"/inbox",{headers:{cookie:a.cookie}})).text();
+    const inboxResponse=await fetch(base+"/inbox",{headers:{cookie:a.cookie}});
+    assert.equal(inboxResponse.headers.get("referrer-policy"),"same-origin");
+    const inbox=await inboxResponse.text();
     assert.match(inbox,/Approve the new surface/);
     const hash=sha(normalize(tools));
     const release=await fetch(base+"/inbox/hold",{method:"POST",headers:{cookie:a.cookie},redirect:"manual",
