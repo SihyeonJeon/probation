@@ -41,13 +41,17 @@ For a server your workspace has already approved, start with `approved` and use 
 
 ## Read a trial and recheck
 
-A trial records the returned tool list and its hash, differences from Wellknown's observed list when available, probe status and time, contacted hosts, new files under the guest working directory, and any stage that failed. The host log covers connections observed in the sandbox. It cannot see requests a provider's gateway makes downstream. The file inventory covers paths still present at the end. Probe results and tool definitions are third-party data. [Open the recorded Web Fetch trial](https://probation-mcp.vercel.app/t/e7297f11-022b-493f-a7d7-264b9396c9c8).
+A trial records the returned tool list and its hash, differences from Wellknown's observed list when available, probe status and time, contacted hosts, new files under the guest working directory, and any stage that failed. The host log covers connections observed in the sandbox. It cannot see requests a provider's gateway makes downstream. The file inventory covers paths still present at the end. Probe results and tool definitions are third-party data. [Open the approved Web Fetch trial](https://probation-mcp.vercel.app/t/e7297f11-022b-493f-a7d7-264b9396c9c8).
+
+For npm trials, the proxy records refused CONNECT hostnames and the active phase. Direct traffic rejected by the firewall is outside the proxy log. A file watch records open and read events on two synthetic home files. It gives no process attribution or record of how the contents were used. These observations apply to packages that run inside the guest. [Open the Web Fetch trial with refused connections](https://probation-mcp.vercel.app/t/74ae5bce-5f6c-46e7-a8c0-8ac8df07b450).
 
 A recheck compares the fresh tool list with the pinned list. If the original trial ran probes, it replays them and compares the set of hosts contacted and whether each probe succeeded or failed. It leaves result text out of the comparison.
 
 ## Survey
 
-In the survey, **296 of 435** indexed servers listed tools without credentials and **94 of 435** returned HTTP 401 or 403 during initialization. Of the **271** servers with both a sandbox list and an observed Wellknown list, **70** differed from the index. The results cover the eligible records from the original Wellknown searches. [See the cohort, method, and per-server results](https://probation-mcp.vercel.app/survey).
+The survey ran all **435** eligible records from the original Wellknown searches in two parts. **296** listed tools without credentials, **94** returned HTTP 401 or 403 during initialization, and **45** failed for another reason. Of **271** comparable tool lists, **70** differed from the index across **26** publisher groups.
+
+In the npm follow-up, **60 of 118** targets with a proxy log made at least one refused connection attempt. **Zero** planted files were opened in **117** runs with a complete file watch. [See the cohort, method, and results](https://probation-mcp.vercel.app/survey).
 
 ## Wellknown and Sandcovery
 
