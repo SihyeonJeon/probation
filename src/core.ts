@@ -1,5 +1,5 @@
 import { randomUUID, sign, type KeyObject } from "node:crypto";
-import { canonical, difference, normalize, sha, type Tool, type TrialInput } from "./model.ts";
+import { canonical, difference, normalize, probeSucceeded, sha, type Tool, type TrialInput } from "./model.ts";
 import { IndexClient, targets } from "./index-client.ts";
 import type { EvidenceStore } from "./store.ts";
 import type { FindResult } from "./index-client.ts";
@@ -36,7 +36,7 @@ function compareBehavior(pinned: Sheet, trial: Sheet, calls: TrialInput["calls"]
   const status = (sheet: Sheet, position: number) => {
     const status = sheet.calls.items[position]?.status;
     if (!status || status === "tool_missing") return "unavailable";
-    return status === "ok" || status === "ok_output_omitted" ? "succeeded" : "failed";
+    return probeSucceeded(status) ? "succeeded" : "failed";
   };
   return { hosts, probes: calls.map((call, position) =>
     ({ tool: call.tool, before: status(pinned, position), after: status(trial, position) })) };

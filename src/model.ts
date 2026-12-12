@@ -84,3 +84,5 @@ export function destinations(target: Target, extra: string[]) {
     : target.kind === "npm" ? ["registry.npmjs.org"] : ["pypi.org", "files.pythonhosted.org"];
   return [...new Set([...base, ...extra])].sort();
 }
+
+export function probeSucceeded(status: string) { return status.startsWith("ok"); }

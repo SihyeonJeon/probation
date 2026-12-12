@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Core } from "../src/core.ts";
 import { handler } from "../src/http.ts";
 import { IndexClient } from "../src/index-client.ts";
-import { difference, normalize, sha, trialInput } from "../src/model.ts";
+import { difference, normalize, probeSucceeded, sha, trialInput } from "../src/model.ts";
 import type { Sandbox } from "../src/sandbox.ts";
 import { FileStore } from "../src/store.ts";
 import { sheetFragment } from "../src/ui.ts";
@@ -96,6 +96,21 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
       Buffer.from(initial.receipt.signed.requesterSignature, "base64url")), true);
     const probe = await core.run(trialInput.parse({ candidateId, target, expectedHash: initial.surface.hash, calls: [{ tool:"read", arguments: {} }] }));
     assert.equal(probe.calls.items[0].status, "ok");
+    assert.deepEqual(["ok","ok_output_omitted","ok_future","tool_error","rpc_error"].map(probeSucceeded),
+      [true,true,true,false,false]);
+    const indexedTools = [older, extra], trialTools = [current, extra];
+    const preview = sheetFragment({ ...probe, decision:null,
+      surface:{ ...probe.surface!, untrustedData:{tools:trialTools} },
+      index:{ ...probe.index, observation:{untrustedData:{tools:indexedTools}} },
+      difference:difference(indexedTools,trialTools),
+      calls:{ ...probe.calls, items:[{ ...probe.calls.items[0], status:"ok_output_omitted", untrustedData:undefined,
+        summary:{ bytes:21267, sha256:"a".repeat(64), preview:"Short preview" } }] },
+    });
+    assert.match(preview, /<span class="agrees">The probe call succeeded\.<\/span>.* returned 21 kB; the stored preview is shortened\./);
+    assert.doesNotMatch(preview, /The probe call failed/);
+    assert.match(preview, /Both list 2 tools under the same names; 1 has a different description or input schema\./);
+    assert.match(preview, /Yes, changed<span class="sub">description<\/span>/);
+    assert.match(preview, /Short preview<\/p><span class="sub">21267 bytes · sha256/);
     const path = base + "/t/" + probe.id;
     const reviewPage = await fetch(path);
     assert.equal(reviewPage.headers.get("Referrer-Policy"), "same-origin");

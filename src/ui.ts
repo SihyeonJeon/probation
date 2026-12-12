@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { SERVICE_NAME, destinations, difference } from "./model.ts";
+import { SERVICE_NAME, destinations, difference, probeSucceeded } from "./model.ts";
 import type { Offer } from "./offer.ts";
-import type { TrialInput, Target } from "./model.ts";
+import type { Snapshot, TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 import type { Use, Workspaces } from "./workspace.ts";
 
@@ -65,13 +65,17 @@ function sheetName(sheet: Sheet) {
   return sheet.candidate.untrustedData.name ?? "Candidate name unavailable";
 }
 function hashShort(hash: string) { return hash.slice(0, 4) + "…" + hash.slice(-2); }
+function resultPreview(value?: Snapshot) {
+  return value ? '<p class="quoted">' + escape(value.preview) + '</p><span class="sub">' + value.bytes +
+    ' bytes · sha256 <span title="' + escape(value.sha256) + '">' + escape(hashShort(value.sha256)) + '</span></span>' : "";
+}
 function failureSentence(failure: NonNullable<Sheet["failure"]>, diagnostic = "") {
   const { code, stage, status } = failure;
-  return code === "authentication_required" ? "Server answered " + (status ?? 401) + " at initialize." :
+  return code === "authentication_required" ? "Server answered " + (status ?? 401) + " at " + (stage === "tools_list" ? "tools/list" : "initialize") + "." :
     stage === "install" && /(?:E404|404 Not Found)/i.test(diagnostic) ? "Install failed: a dependency returned 404." :
     stage === "index" ? "The index did not answer." : (failureText[code] ?? "The trial stopped during " + (stageNames[stage] ?? "sandbox execution")) + ".";
 }
-function failedProbe(sheet: Sheet) { return sheet.calls.items.find(call => call.status !== "ok"); }
+function failedProbe(sheet: Sheet) { return sheet.calls.items.find(call => !probeSucceeded(call.status)); }
 function pageHost(url: unknown) {
   if (typeof url !== "string") return;
   try { return new URL(url).hostname || undefined; } catch { return; }
@@ -84,6 +88,9 @@ function recentFinding(sheet: Sheet) {
   if (sheet.failure && !sheet.surface) return { text: failureSentence(sheet.failure, sheet.untrustedData?.diagnostic), css: "differs" };
   const failed = failedProbe(sheet);
   if (failed) return { text: failed.tool + " returned " + failed.status + ".", css: "differs" };
+  const shortened = sheet.calls.items.find(call => probeSucceeded(call.status) && call.status.endsWith("_output_omitted") && call.summary);
+  if (shortened?.summary) return { text: shortened.tool + " returned " + Math.round(shortened.summary.bytes / 1000) +
+    " kB; the stored preview is shortened.", css: "agrees" };
   const diff = sheet.difference;
   if (diff && diff.indexedOnly.length) return { text: diff.indexedOnly.length + " indexed tools were missing from the trial.", css: "differs" };
   if (diff && (diff.trialOnly.length || diff.changed.length)) return { text: "Tools differ from the index.", css: "differs" };
@@ -170,16 +177,19 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
         '<button class="plain" name="action" value="stop">Stop using</button></div></form>' : "";
       return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a>') +
         pinned + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
-        cell("State",escape(row.state) + review,row.state === "held" ? "differs" : row.state === "in use" ? "agrees" : "") + '</tr>';
+        cell("State",escape(row.hasSurface ? row.state : row.failure ? failureSentence(row.failure,row.diagnostic) : "No tool surface returned.") + review,
+          !row.hasSurface || row.state === "held" ? "differs" : row.state === "in use" ? "agrees" : "") + '</tr>';
     });
     return heading(label) + (rows.length ? table(["Trial","Pinned surface","Last gateway check","State"],rows.join("")) :
       '<p class="s">No trials in this section.</p>');
   };
   const content = title + '<p class="how">Open a trial to decide whether your agent can use it through Probation.</p>' +
     (entries.length ? "" : '<p class="s">No agent at hand? Start a trial from the <a href="/">home page</a> in this browser. It lands in this inbox, and after you approve it you can call the server from its sheet.</p>') +
-    format("Awaiting a decision",entries.filter(row => row.state === "waiting")) +
-    format("Approved servers",entries.filter(row => row.state === "in use" || row.state === "held")) +
-    format("Rejected or stopped",entries.filter(row => row.state === "rejected" || row.state === "stopped")) +
+    format("Awaiting a decision",entries.filter(row => row.hasSurface && row.state === "waiting")
+      .sort((a,b) => Number(b.probed)-Number(a.probed) || b.at.localeCompare(a.at))) +
+    format("Approved servers",entries.filter(row => row.hasSurface && (row.state === "in use" || row.state === "held"))) +
+    format("Rejected or stopped",entries.filter(row => row.hasSurface && (row.state === "rejected" || row.state === "stopped"))) +
+    format("Could not be tried",entries.filter(row => !row.hasSurface)) +
     '<p class="s">Probation\'s own demonstration server has a tool list you can change, so you can see a call held.</p>' +
     (entries.some(row => row.candidateId === "ag_probationdemo") ?
       '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' :
@@ -188,9 +198,6 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
 }
 
 function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) {
-  const snapshot = (value?: Use["untrustedData"]["result"]) => value ?
-    '<p class="quoted">' + escape(value.preview) + '</p><span class="sub">' + value.bytes +
-    ' bytes · sha256 <span title="' + escape(value.sha256) + '">' + escape(hashShort(value.sha256)) + '</span></span>' : "";
   const form = tools?.length ?
     '<p class="s">Send one call the way your agent would. The tool list is checked against your approval first.</p>' +
     '<form class="decision use-form" method="post" action="/t/' + attr(id) + '/call"><select name="tool" aria-label="Tool">' +
@@ -211,8 +218,8 @@ function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) 
       cell("Tool",escape(use.tool),"mono") +
       cell("Surface",escape(surface),surface === "matches" ? "agrees" : surface === "changed" || surface === "held" ? "differs" : "") +
       cell("Outcome",outcome + (note ? '<span class="sub">' + escape(note) + '</span>' : "")) +
-      cell("Duration",seconds(use.ms),"num") + cell("Arguments",snapshot(use.untrustedData.arguments)) +
-      cell("Result",use.forwarded ? snapshot(use.untrustedData.result) : "") + '</tr>';
+      cell("Duration",seconds(use.ms),"num") + cell("Arguments",resultPreview(use.untrustedData.arguments)) +
+      cell("Result",use.forwarded ? resultPreview(use.untrustedData.result) : "") + '</tr>';
   });
   const date = sharedDate ? '<p class="s">' + escape(sharedDate) + ' UTC</p>' : "";
   const body = items.length ? date + table(["Time","Tool","Surface","Outcome","Duration","Arguments","Result"],rows.join(""),"Duration","use-table")
@@ -396,17 +403,31 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
   const findings: string[] = [];
+  const fieldLabels = {description:"description",inputSchema:"input schema",outputSchema:"output schema",title:"title",annotations:"annotations"};
+  const diff = sheet.difference;
+  const changed = new Map(diff?.changed.map(tool => [tool.name,tool.fields]));
   const finding = (label: string, fact = "", style = "agrees") =>
     findings.push('<li><span class="' + style + '">' + label + "</span>" + (fact ? " " + fact : "") + "</li>");
+  for (const call of sheet.calls.items) {
+    if (probeSucceeded(call.status) && call.status.endsWith("_output_omitted") && call.summary) {
+      finding("The probe call succeeded.", quote(call.tool) + " returned " + Math.round(call.summary.bytes / 1000) +
+        " kB; the stored preview is shortened.");
+    }
+  }
   const failed = failedProbe(sheet);
   if (failed) finding("The probe call failed.", quote(failed.tool) + " returned " + quote(failed.status) + ".", "differs");
-  if (sheet.difference) {
-    const diff = sheet.difference;
-    if (diff.indexedOnly.length || diff.trialOnly.length || diff.changed.length) {
+  if (diff) {
+    if (!diff.indexedOnly.length && !diff.trialOnly.length && diff.changed.length) {
+      const fields = [...new Set(diff.changed.flatMap(tool => tool.fields))];
+      const summary = fields.every(field => field === "description" || field === "inputSchema")
+        ? "a different description or input schema" : "differences in " + andList(fields.map(field => fieldLabels[field]));
+      finding("Differs from the index.", "Both list " + indexed.length + (indexed.length === 1 ? " tool under the same name; " : " tools under the same names; ") +
+        diff.changed.length + (diff.changed.length === 1 ? " has " : " have ") + escape(summary) + ".", "differs");
+    } else if (diff.indexedOnly.length || diff.trialOnly.length) {
       finding("Differs from the index.", "The index observed " + indexed.length + " tools. The sandbox offered " + actual.length + ".", "differs");
     } else finding("Agrees with the index.", "Both observations list " + indexed.length + (indexed.length === 1 ? " tool." : " tools."));
   }
-  const fetch = sheet.calls.items.find(item => item.tool === "fetch_url" && item.status === "ok");
+  const fetch = sheet.calls.items.find(item => item.tool === "fetch_url" && probeSucceeded(item.status));
   const missing = sheet.calls.items.map(item => ({ tool: item.tool, host: pageHost(item.arguments?.url) }))
     .find(call => call.host && !sheet.network.items?.some(hit => hit.host === call.host));
   const additionalHosts = extraContactedHosts(sheet);
@@ -418,7 +439,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   } else if (additionalHosts.length) {
     finding("Contacted hosts beyond the registry.", additionalHosts.map(quote).join(", ") + ".", "differs");
   }
-  if (fetch) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
+  if (fetch && !fetch.status.endsWith("_output_omitted")) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
   const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
@@ -431,14 +452,19 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const toolsTable = table(["Tool", "In the index", "In the sandbox"], tools.map(tool => {
     const listed = indexed.some(item => item.name === tool);
     const found = actual.some(item => item.name === tool);
+    const fields = changed.get(tool);
+    const sandbox = fields?.length ? 'Yes, changed<span class="sub">' + escape(andList(fields.map(field => fieldLabels[field]))) + '</span>' :
+      sheet.surface ? found ? "Yes" : "Missing" : "";
     return "<tr>" + cell("Tool", escape(tool), "mono") + cell("In the index", observed ? listed ? "Yes" : "Missing" : "") +
-      cell("In the sandbox", sheet.surface ? found ? "Yes" : "Missing" : "", sheet.surface && !found ? "differs" : undefined) + "</tr>";
+      cell("In the sandbox", sandbox, fields?.length || (sheet.surface && !found) ? "differs" : undefined) + "</tr>";
   }).join(""));
   const calls = table(["Call", "Result", "Time"], sheet.calls.items.map(call => {
     const data = call.untrustedData as { structuredContent?: { text?: string }; content?: { text?: string }[] } | undefined;
     const text = data?.structuredContent?.text ?? data?.content?.[0]?.text ?? (data ? JSON.stringify(data) : undefined);
-    return "<tr>" + cell("Call", escape(call.tool + (call.arguments ? " " + JSON.stringify(call.arguments) : "")), "mono") + cell("Result", (call.status === "ok" && text ? "Returned text" : escape(call.status)) +
-      (text ? '<pre class="quoted">' + escape(text) + "</pre>" : "")) + cell("Time", seconds(call.ms), "num") + "</tr>";
+    const label = probeSucceeded(call.status) ? text ? "Returned text" : "Succeeded" : escape(call.status);
+    const preview = text ? '<pre class="quoted">' + escape(text) + "</pre>" : resultPreview(call.summary);
+    return "<tr>" + cell("Call", escape(call.tool + (call.arguments ? " " + JSON.stringify(call.arguments) : "")), "mono") +
+      cell("Result", label + preview) + cell("Time", seconds(call.ms), "num") + "</tr>";
   }).join(""), "Time", "calls");
   const hosts = table(["Host", "During", "Connections"], (sheet.network.items ?? []).map(hit =>
     "<tr>" + cell("Host", escape(hit.host), "mono" + (hit.host === "gateway.pipeworx.io" && fetch ? " differs" : "")) +
@@ -471,7 +497,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   }
   for (const [index, item] of sheet.calls.items.entries()) {
     end = Math.min(sheet.timeline.elapsedMs, Math.max(end, sheet.timeline.stages.find(stage => (stage.name === "call_" + index || (index === 0 && stage.name === "probe")))?.ms ?? end) + item.ms);
-    timeline.push(stageRow(item.tool + (item.status === "ok" ? " returned" : " finished"), end));
+    timeline.push(stageRow(item.tool + (probeSucceeded(item.status) ? " returned" : " finished"), end));
   }
   if (sheet.failure) timeline.push(stageRow(failureSentence(sheet.failure, sheet.untrustedData?.diagnostic),
     Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));

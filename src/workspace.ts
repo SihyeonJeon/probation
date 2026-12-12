@@ -39,6 +39,7 @@ type Entry = {
   id: string; candidateId: string; target?: Sheet["target"]; name: string; at: string;
   state: "waiting" | "in use" | "held" | "rejected" | "stopped";
   pin?: Pin; held?: Surface; uses: Use[];
+  hasSurface: boolean; probed: boolean; failure: Sheet["failure"]; diagnostic?: string;
 };
 type Transition = { pin: Pin } | { stopped: true };
 const trialLimit = 80;
@@ -95,7 +96,8 @@ export class Workspaces {
     const sheet = await this.core.get(trial);
     if (!sheet || sheet.workspaceId !== id || sheet.state !== "finished") return null;
     const entry: Entry = { id:trial, candidateId:sheet.candidateId, target:sheet.target,
-      name:sheet.candidate.untrustedData.name ?? sheet.candidateId, at:sheet.finishedAt, state:"waiting", uses:[] };
+      name:sheet.candidate.untrustedData.name ?? sheet.candidateId, at:sheet.finishedAt, state:"waiting", uses:[],
+      hasSurface:!!sheet.surface, probed:sheet.calls.items.length > 0, failure:sheet.failure, diagnostic:sheet.untrustedData?.diagnostic };
     if (!sheet.decision) return entry;
     if (sheet.decision.decision === "reject") { entry.state = "rejected"; return entry; }
     if (!sheet.surface || sheet.decision.hash !== sheet.surface.hash) return entry;
