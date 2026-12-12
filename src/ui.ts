@@ -470,6 +470,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     finding("Contacted hosts beyond the registry.", additionalHosts.map(quote).join(", ") + ".", "differs");
   }
   if (fetch && !fetch.status.endsWith("_output_omitted")) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
+  if (failed && sheet.network.refused?.items.length) finding("A probe call failed after a refused connection.", "", "differs");
   const refused = sheet.network.refused;
   const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
   for (const event of refused?.items ?? []) {

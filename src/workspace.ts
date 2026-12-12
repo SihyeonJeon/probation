@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
-import { canonical, couldNotTry, difference, normalize, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+import { canonical, couldNotTry, difference, normalize, probeSucceeded, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
 import type { Offer } from "./offer.ts";
@@ -55,6 +55,14 @@ const describe = (value: unknown): Snapshot => {
 };
 const nextMessage = "Ask the person to decide in their Probation inbox. Give them the sheet address. Use through Probation is blocked until decision returns an approval.";
 const probeMessage = "No probe call has run yet. Run a trial with probe calls for the task, so the person sees the server do the work before deciding.";
+export function failedProbeMessage(sheet: Pick<Sheet, "calls" | "network">) {
+  if (!sheet.calls.items.some(call => !probeSucceeded(call.status))) return;
+  const hosts = [...new Set(sheet.network.refused?.items.map(item => item.host))];
+  return hosts.length
+    ? "A probe call failed, and the sandbox refused connections to " + hosts.map(host => JSON.stringify(host)).join(", ") +
+      ". This server may need those hosts to work. Try another candidate from find."
+    : "A probe call failed. Compare the arguments with the tool's input schema and run the trial again, or try another candidate from find.";
+}
 type BrowserTrial = { offer: Offer; update: NonNullable<Parameters<Core["begin"]>[2]> };
 type TrialOptions = { browser?: BrowserTrial; once?: boolean };
 
@@ -198,8 +206,8 @@ export class Workspaces {
     return { ...sheet, use, workspaceState: entry?.state,
       ...(sheet.state === "finished" ? { next: sheet.failure && !sheet.surface ? couldNotTry(sheet.failure) :
         { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
-        message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
-          entry?.state === "waiting" && sheet.calls.items.length === 0 ? probeMessage + " " + nextMessage : nextMessage } } : {}) };
+        message: failedProbeMessage(sheet) ?? (entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
+          entry?.state === "waiting" && sheet.calls.items.length === 0 ? probeMessage + " " + nextMessage : nextMessage) } } : {}) };
   }
   async decision(id: string | undefined, trial: string) {
     const sheet = await this.evidence(id,trial);

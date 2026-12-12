@@ -13,7 +13,7 @@ import { normalize, sha, trialInput, type Tool } from "../src/model.ts";
 import type { Sandbox } from "../src/sandbox.ts";
 import { FileStore } from "../src/store.ts";
 import { trialOffers } from "../src/offer.ts";
-import { Workspaces } from "../src/workspace.ts";
+import { failedProbeMessage, Workspaces } from "../src/workspace.ts";
 
 async function listen(server: Server) {
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -255,4 +255,14 @@ test("a new npm version gets a fresh trial even when an older version was approv
     assert.notEqual(changed.id,first.id);
     assert.deepEqual(starts,["1.0.0","2.0.0"]);
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("failed probes give a retry hand-off with or without refused hosts", () => {
+  const call = {tool:"read",status:"tool_error",ms:1,arguments:{}};
+  const items = [{host:"outside.example",stage:"call_0"},{host:"outside.example",stage:"initialize"}];
+  const network = {items:null,method:"Test",refused:{items,truncated:false,method:"Test"}};
+  const calls = {items:[call],method:"Test"};
+  assert.equal(failedProbeMessage({calls,network}), 'A probe call failed, and the sandbox refused connections to "outside.example". This server may need those hosts to work. Try another candidate from find.');
+  assert.match(failedProbeMessage({calls,network:{...network,refused:undefined}})!, /Compare the arguments/);
+  assert.equal(failedProbeMessage({calls:{...calls,items:[{...call,status:"ok_output_omitted"}]},network}), undefined);
 });
