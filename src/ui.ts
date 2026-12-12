@@ -6,7 +6,8 @@ import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 import type { Use, Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
-type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null; use?: Use[] };
+type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
+  use?: Use[]; callTools?: { name: string }[] };
 type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
@@ -174,26 +175,35 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
       '<p class="s">No trials in this section.</p>');
   };
   const content = title + '<p class="how">Open a trial to decide whether your agent can use it through Probation.</p>' +
+    (entries.length ? "" : '<p class="s">No agent at hand? Start a trial from the <a href="/">home page</a> in this browser. It lands in this inbox, and after you approve it you can call the server from its sheet.</p>') +
     format("Awaiting a decision",entries.filter(row => row.state === "waiting")) +
     format("Approved servers",entries.filter(row => row.state === "in use" || row.state === "held")) +
     format("Rejected or stopped",entries.filter(row => row.state === "rejected" || row.state === "stopped")) +
+    '<p class="s">Probation\'s own demonstration server has a tool list you can change, so you can see a call held.</p>' +
     (entries.some(row => row.candidateId === "ag_probationdemo") ?
-      '<p class="s">Change the tool list of Probation’s own demonstration server to see how a call is held.</p>' +
-      '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' : "");
+      '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' :
+      '<form method="post" action="/inbox/demo-add"><button class="plain" type="submit">Add the demonstration server</button></form>');
   return template("sheet",{ content, github:gitHub(github) });
 }
 
-function useTable(items: Use[]) {
+function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) {
   const snapshot = (value?: Use["untrustedData"]["result"]) => value ?
     '<span class="sub">' + value.bytes + ' bytes · sha256 ' + quote(value.sha256) + '</span><p class="quoted">' + escape(value.preview) + '</p>' : "—";
-  return heading("Use", gateScope) +
+  const form = tools?.length ?
+    '<p class="s">Send one call the way your agent would. The tool list is checked against your approval first.</p>' +
+    '<form class="decision" method="post" action="/t/' + attr(id) + '/call"><select name="tool" aria-label="Tool">' +
+    tools.map(tool => '<option value="' + escape(tool.name) + '">' + escape(tool.name) + '</option>').join("") +
+    '</select><textarea name="arguments" aria-label="Arguments">{}</textarea>' +
+    '<button class="plain" type="submit">Call through Probation</button></form>' : "";
+  return '<section aria-labelledby="use"><h2 id="use">Use</h2><p class="how">' + gateScope + '</p>' + form +
     (items.length ? table(["Time","Tool","Surface","Checked in","Outcome","Duration","Arguments","Result"], [...items].reverse().map(use =>
       '<tr>' + cell("Time",utc(use.at)) + cell("Tool",quote(use.tool)) +
       cell("Surface",escape(use.surface),use.surface === "matches" ? "agrees" : use.surface === "changed" ? "differs" : "") +
       cell("Checked in",use.location === "service" ? "Probation" : use.location === "sandbox" ? "Sandbox" : "—") +
       cell("Outcome",escape(use.status === "pending" ? "Pending" : (use.forwarded ? "Forwarded" : "Refused") + " · " + use.status)) +
       cell("Duration",seconds(use.ms),"num") + cell("Arguments",snapshot(use.untrustedData.arguments)) +
-      cell("Result",snapshot(use.untrustedData.result)) + '</tr>').join(""),"Duration") : '<p class="s">No calls through Probation yet.</p>');
+      cell("Result",snapshot(use.untrustedData.result)) + '</tr>').join(""),"Duration") : '<p class="s">No calls through Probation yet.</p>') +
+    '</section>';
 }
 
 export async function renderSurvey(github?: string) {
@@ -459,7 +469,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +
     decision(sheet, view) +
-    (view.use ? useTable(view.use) : "") +
+    (view.use ? useTable(sheet.id, view.use, view.callTools) : "") +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +

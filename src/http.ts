@@ -171,7 +171,8 @@ export function handler(core: Core, settings: Settings) {
       const reviewerAllowed = reviewer(request, settings.reviewKey);
       const workspace = trialAllowed ? legacyWorkspace : tokens.read("agent", request.headers.authorization?.match(/^Bearer (.+)$/)?.[1]);
       const cookie = request.headers.cookie?.split(/;\s*/).find(value => value.startsWith(reviewerCookie + "="))?.slice(reviewerCookie.length+1);
-      const reviewWorkspace = tokens.read("reviewer", cookie) ?? (reviewerAllowed ? legacyWorkspace : undefined);
+      const browserWorkspace = tokens.read("reviewer", cookie);
+      const reviewWorkspace = browserWorkspace ?? (reviewerAllowed ? legacyWorkspace : undefined);
       if (path === "/mcp") return await mcp(core, workspaces, request, response, workspace);
       if (get && path === "/connect") return page(response, await renderConnect(settings.publicUrl, settings.github, undefined, settings.npmEnabled));
       if (post && path === "/connect") {
@@ -201,6 +202,14 @@ export function handler(core: Core, settings: Settings) {
       if (post && path === "/inbox/demo-change") {
         if (!reviewWorkspace) throw new ServiceError(401, "Open your reviewer link to enter the inbox.");
         await workspaces.flip(reviewWorkspace);
+        return redirect(response,"/inbox");
+      }
+      if (post && path === "/inbox/demo-add") {
+        if (!reviewWorkspace) throw new ServiceError(401, "Open your reviewer link to enter the inbox.");
+        const release = await claimDemo();
+        try {
+          await workspaces.trial(reviewWorkspace,trialInput.parse({candidateId:demoCandidate}),{once:true});
+        } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
         return redirect(response,"/inbox");
       }
       const demo = /^\/demo-mcp\/([a-f0-9-]+)$/.exec(path);
@@ -264,14 +273,23 @@ export function handler(core: Core, settings: Settings) {
         let release: (() => Promise<void>) | undefined;
         try {
           release = await claimDemo();
-          const { pending, execution } = core.begin(trialInput.parse({ ...input, calls, extraHosts }), false,
-            progress => sendUpdate?.({ html: sheetFragment(progress) }), calls.length > 0, offer);
-          const visitor = !trialAllowed && !reviewerAllowed;
-          if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
-          sendUpdate = stream(response);
-          sendUpdate({ html: sheetFragment(pending) });
-          const sheet = await execution;
-          sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, { canReview: visitor || reviewerAllowed }), url: "/t/" + sheet.id });
+          const trial = trialInput.parse({ ...input, calls, extraHosts });
+          const update: NonNullable<Parameters<Core["begin"]>[2]> = progress => {
+            sendUpdate?.({ html: sheetFragment(progress) });
+          };
+          const visitor = !browserWorkspace && !trialAllowed && !reviewerAllowed;
+          if (browserWorkspace) {
+            sendUpdate = stream(response);
+            const sheet = await workspaces.trial(browserWorkspace,trial,{browser:{offer,update}});
+            sendUpdate({ html: sheetFragment(sheet,{canReview:true}), url: "/t/" + sheet.id });
+          } else {
+            const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer);
+            if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
+            sendUpdate = stream(response);
+            sendUpdate({ html: sheetFragment(pending) });
+            const sheet = await execution;
+            sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, { canReview: visitor || reviewerAllowed }), url: "/t/" + sheet.id });
+          }
         } catch (error) {
           (sendUpdate ?? stream(response))({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
         } finally {
@@ -279,7 +297,7 @@ export function handler(core: Core, settings: Settings) {
         }
         return response.end();
       }
-      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck)?$/.exec(path);
+      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call)?$/.exec(path);
       if (match) {
         const id = sheetId.parse(match[1]);
         const action = match[2];
@@ -306,6 +324,19 @@ export function handler(core: Core, settings: Settings) {
           return path.startsWith("/t/") || request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")
             ? redirect(response, "/t/" + id) : json(response, 200, value);
         }
+        if (post && action === "/call") {
+          if (!owner || !ownsReview || recorded) throw new ServiceError(401, "A review token is required.");
+          const form = z.object({tool:z.string(),arguments:z.string()}).parse(await body(request));
+          let args: unknown;
+          try { args = JSON.parse(form.arguments); }
+          catch { throw new ServiceError(400, "Send a valid JSON document."); }
+          const call = probeInput.parse({tool:form.tool,arguments:args});
+          const release = await claimDemo();
+          try {
+            await workspaces.call(owner,id,call,"review_page");
+          } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+          return redirect(response,"/t/" + id + "#use");
+        }
         if (post && action === "/recheck") {
           if (url.searchParams.get("stream") === "1") {
             if (!canReview) throw new ServiceError(401, "A review token is required.");
@@ -318,7 +349,9 @@ export function handler(core: Core, settings: Settings) {
             try {
               if (visitorAllowed && !reviewerAllowed && !trialAllowed) release = await claimDemo();
               const recheck = await workspaces.recheck(owner, id, pending => sendUpdate({ html: sheetFragment(pending) }));
-              sendUpdate({ html: sheetFragment(sheet, { canReview, recheck }), recheck, url: "/t/" + id + "#decision" });
+              const use = owner && ownsReview ? await workspaces.uses(id) : undefined;
+              const callTools = owner && ownsReview ? await workspaces.callTools(owner,id) : undefined;
+              sendUpdate({ html: sheetFragment(sheet, { canReview, recheck, use, callTools }), recheck, url: "/t/" + id + "#decision" });
             } catch (error) {
               sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) :
                 sheetFragment(sheet, { canReview, recheck: await core.getRecheck(id).catch(() => null) }),
@@ -341,7 +374,8 @@ export function handler(core: Core, settings: Settings) {
           const recheck = sheet.state === "finished" && sheet.decision?.decision === "approve"
             ? await core.getRecheck(id) : null;
           const use = owner && (ownsReview || workspace === owner) ? await workspaces.uses(id) : undefined;
-          return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck, use,
+          const callTools = owner && ownsReview && !recorded ? await workspaces.callTools(owner,id) : undefined;
+          return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck, use, callTools,
             agentStarted: core.recordedByAgent(id) }));
         }
       }

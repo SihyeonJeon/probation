@@ -3,6 +3,7 @@ import { Core, ServiceError, type Sheet } from "./core.ts";
 import { canonical, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
+import type { Offer } from "./offer.ts";
 
 export const legacyWorkspace = "00000000-0000-4000-8000-000000000001";
 export const demoCandidate = "ag_probationdemo";
@@ -26,6 +27,7 @@ export function workspaceTokens(secret: string) {
 }
 export type Use = {
   at: string; tool: string; ms: number; checkMs?: number; status: string;
+  source?: "review_page";
   location?: "service" | "sandbox";
   surface: "matches" | "changed" | "unavailable" | "unchecked"; forwarded: boolean;
   untrustedData: { arguments: Snapshot; result?: Snapshot };
@@ -50,6 +52,9 @@ const describe = (value: unknown): Snapshot => {
   return { bytes: Buffer.byteLength(text), sha256: sha(value), preview: Array.from(text).slice(0,500).join("") };
 };
 const nextMessage = "Ask the person to decide in their Probation inbox. Give them the sheet address. Use through Probation is blocked until decision returns an approval.";
+const probeMessage = "No probe call has run yet. Run a trial with probe calls for the task, so the person sees the server do the work before deciding.";
+type BrowserTrial = { offer: Offer; update: NonNullable<Parameters<Core["begin"]>[2]> };
+type TrialOptions = { browser?: BrowserTrial; once?: boolean };
 
 export class Workspaces {
   private readonly core: Core;
@@ -134,10 +139,12 @@ export class Workspaces {
   private sameTarget(entry: Entry, input: TrialInput) {
     return input.target ? canonical(entry.target) === canonical(input.target) : entry.candidateId === input.candidateId;
   }
-  async trial(id: string, input: TrialInput) {
+  async trial(id: string, input: TrialInput, {browser,once}: TrialOptions = {}) {
     return this.locked(id, async () => {
       const { ids, slots } = await this.trialIds(id);
       const entries = (await Promise.all(ids.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
+      const existing = once && entries.find(entry => entry.candidateId === input.candidateId);
+      if (existing) return this.evidence(id,existing.id);
       if (entries.length >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
       // An approval governs every invocation through Probation for this target, including probe requests.
       if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
@@ -159,10 +166,11 @@ export class Workspaces {
           }
         }
       }
-      if (effective.calls.length && !expected) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
+      if (effective.calls.length && !expected && !browser) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
       if (effective.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
         this.sameTarget(entry,effective))) throw new ServiceError(409, "Use call for this server through Probation.");
-      const { execution } = this.core.begin(effective, false, undefined, false, demo, id, expected);
+      const { execution } = this.core.begin(effective, false, browser?.update, !!browser && effective.calls.length > 0,
+        browser?.offer ?? demo, id, expected);
       const sheet = await execution;
       await this.append("workspace-trial",id,slots,trialLimit,{id:sheet.id});
       return this.evidence(id, sheet.id);
@@ -180,7 +188,8 @@ export class Workspaces {
     const [entry,use] = await Promise.all([this.entry(sheet.workspaceId,trial),this.uses(trial)]);
     return { ...sheet, use, workspaceState: entry?.state,
       ...(sheet.state === "finished" ? { next: { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
-        message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." : nextMessage } } : {}) };
+        message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
+          entry?.state === "waiting" && sheet.calls.items.length === 0 ? probeMessage + " " + nextMessage : nextMessage } } : {}) };
   }
   async decision(id: string | undefined, trial: string) {
     const sheet = await this.evidence(id,trial);
@@ -224,12 +233,19 @@ export class Workspaces {
     });
   }
   async approved(id: string) {
-    return (await this.inbox(id)).filter(entry => entry.state === "in use" && entry.pin &&
-      (entry.target?.kind === "remote" || (this.npmEnabled && entry.target?.kind === "npm"))).map(entry => ({
+    return (await this.inbox(id)).filter(entry => entry.state === "in use" && entry.pin && this.supports(entry.target)).map(entry => ({
       id: entry.id, name: entry.name, hash: entry.pin!.hash, untrustedData: { tools: entry.pin!.tools },
     }));
   }
-  async call(id: string, trial: string, call: Call) {
+  private supports(target: Entry["target"]) {
+    return target?.kind === "remote" || (this.npmEnabled && target?.kind === "npm");
+  }
+  async callTools(id: string, trial: string) {
+    const entry = await this.entry(id,trial);
+    if (entry?.state !== "in use" || !entry.pin || !this.supports(entry.target)) return [];
+    return entry.pin.tools;
+  }
+  async call(id: string, trial: string, call: Call, source?: Use["source"]) {
     return this.locked(id, async () => {
       const sheet = await this.owned(id,trial);
       const entry = await this.entry(id,trial);
@@ -239,7 +255,7 @@ export class Workspaces {
       if (outstanding?.status === "pending" && Date.now() - Date.parse(outstanding.at) < 300000)
         throw new ServiceError(409, "A call is already in progress for this trial.");
       const start = performance.now();
-      const use: Use = { at: new Date().toISOString(), tool: call.tool, ms: 0, status: "refused",
+      const use: Use = { at: new Date().toISOString(), tool: call.tool, ms: 0, status: "refused", source,
         surface: "unchecked", forwarded: false, untrustedData: { arguments: describe(call.arguments) } };
       // Publish the attempted operation before sending the call so an interrupted run has a record.
       use.status = "pending";
@@ -251,7 +267,7 @@ export class Workspaces {
         if (entry.state !== "in use" || !entry.pin) {
           reason = entry.state === "waiting" ? nextMessage : entry.state === "held" ?
             "The surface is held. Ask the person to review it in their Probation inbox." : "The person declined or stopped this server.";
-        } else if (!entry.target || (entry.target.kind !== "remote" && !(entry.target.kind === "npm" && this.npmEnabled))) {
+        } else if (!entry.target || !this.supports(entry.target)) {
           reason = "Use through Probation is limited to remote endpoints.";
         } else if (sheet.state !== "finished" || !entry.pin.tools.some(tool => tool.name === call.tool)) {
           reason = "The requested tool is absent from the pinned surface.";

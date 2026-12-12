@@ -12,6 +12,7 @@ import { IndexClient } from "../src/index-client.ts";
 import { normalize, sha, type Tool } from "../src/model.ts";
 import type { Sandbox } from "../src/sandbox.ts";
 import { FileStore } from "../src/store.ts";
+import { trialOffers } from "../src/offer.ts";
 
 async function listen(server: Server) {
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -48,7 +49,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const same = sha(normalize(listed)) === sha(normalize(input.expectedTools ?? []));
     const calls = [];
     for (const call of input.calls) {
-      if (!same) break;
+      if (!same && !input.preset) break;
       const output=await rpc("tools/call",{name:call.tool,arguments:call.arguments});
       calls.push({tool:call.tool,status:output.isError?"tool_error":"ok",ms:1,untrustedData:output,attempted:true});
     }
@@ -63,7 +64,8 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     return Response.json({declared:{name:"Fixture",endpoints:[{url:target.url}]}});
   }});
   const service = createServer(handler(new Core({index,sandbox,store:new FileStore(root),publicUrl:"http://localhost",extraHosts:new Set()}),
-    {publicUrl:"http://localhost",offerSecret:"fixture-secret"}));
+    {publicUrl:"http://localhost",offerSecret:"fixture-secret",
+      publicProbes:{[record.id]:[{tool:"read",arguments:{number:1}}]}}));
   const base = await listen(service);
   const client = new Client({name:"fixture",version:"1"});
   try{
@@ -90,15 +92,20 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(find.candidates.length,6);
     assert.match(find.limitNote,/six/);
     const listed=await mcp("trial",{candidateId:record.id,target});
+    assert.match(listed.next.message,/^No probe call has run yet\./);
     const probed=await mcp("trial",{candidateId:record.id,target,expectedHash:listed.surface.hash,
       calls:[{tool:"read",arguments:{number:1}}]});
     assert.match(probed.next.message,/Probation inbox/);
+    assert.doesNotMatch(probed.next.message,/No probe call has run yet/);
     assert.match((await mcp("evidence",{id:probed.id})).next.message,/decision/);
     assert.match((await mcp("decision",{id:probed.id})).next.message,/blocked/);
     async function decide(id:string,decision:string,headers:Record<string,string>) {
       return fetch(base+"/api/trials/"+id+"/decision",{method:"POST",headers,redirect:"manual",body:new URLSearchParams({decision})});
     }
     const invoke=(id:string)=>mcp("call",{id,tool:"read",arguments:{number:1}});
+    const reviewCall=(id:string,headers:Record<string,string>,args="{}") => fetch(base+"/t/"+id+"/call",{
+      method:"POST",headers,redirect:"manual",body:new URLSearchParams({tool:"read",arguments:args}),
+    });
     assert.equal((await invoke(probed.id)).check.forwarded,false);
     assert.equal((await decide(probed.id,"approve",{Authorization:"Bearer "+a.token})).status,401);
     assert.equal((await decide(probed.id,"approve",{cookie:b.cookie})).status,401);
@@ -110,6 +117,15 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const good=await invoke(probed.id);
     assert.deepEqual(good.untrustedData.content,[{type:"text",text:"<fixture>"}]);
     assert.equal(good.check.forwarded,true);
+    assert.equal((await reviewCall(probed.id,{Authorization:"Bearer "+a.token})).status,401);
+    assert.equal((await reviewCall(probed.id,{cookie:b.cookie})).status,401);
+    assert.equal((await reviewCall(probed.id,{cookie:a.cookie},"[]")).status,400);
+    const fromSheet=await reviewCall(probed.id,{cookie:a.cookie});
+    assert.equal(fromSheet.headers.get("location"),"/t/"+probed.id+"#use");
+    const reviewUse=(await mcp("evidence",{id:probed.id})).use.at(-1);
+    assert.equal(reviewUse.source,"review_page");
+    assert.equal(reviewUse.forwarded,true);
+    assert.equal(reviewUse.surface,"matches");
     hosts=["example.com","new.example.com"];
     callError=true;
     const recheck=await mcp("recheck",{id:probed.id});
@@ -120,7 +136,8 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.match(html,/Still matches\./);
     assert.match(html,/New hosts:.*new\.example\.com/);
     assert.match(html,/succeeded before and failed on recheck/);
-    assert.match(html,/<h2>Use<\/h2>/);
+    assert.match(html,/<h2 id="use">Use<\/h2>/);
+    assert.match(html,/<option value="read">read<\/option>/);
     assert.match(html,/&lt;fixture&gt;/);
     const count=forwarded;
     tools=[{...tool,description:"Read the changed value."},{name:"extra"}];
@@ -130,6 +147,11 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.deepEqual(mismatch.changes.untrustedData.trialOnly,["extra"]);
     assert.equal((await mcp("approved",{})).length,0);
     assert.equal((await invoke(probed.id)).check.forwarded,false);
+    assert.equal((await reviewCall(probed.id,{cookie:a.cookie})).status,303);
+    const heldUse=(await mcp("evidence",{id:probed.id})).use.at(-1);
+    assert.equal(heldUse.source,"review_page");
+    assert.equal(heldUse.forwarded,false);
+    assert.equal(heldUse.surface,"unchecked");
     assert.equal(forwarded,count);
     const inboxResponse=await fetch(base+"/inbox",{headers:{cookie:a.cookie}});
     assert.equal(inboxResponse.headers.get("referrer-policy"),"same-origin");
@@ -145,6 +167,30 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const restored=await fetch(base+"/inbox/open",{method:"POST",redirect:"manual",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({review:a.reviewer})});
     assert.equal(restored.headers.get("set-cookie")?.split(";")[0],a.cookie);
+
+    callError=false;
+    const offer=trialOffers("fixture-secret").sign({candidateId:record.id,name:record.name,target});
+    const started=await fetch(base+"/api/demo",{method:"POST",headers:{cookie:b.cookie,"Content-Type":"application/json"},
+      body:JSON.stringify({offer})});
+    assert.equal(started.headers.get("set-cookie"),null);
+    const updates=(await started.text()).trim().split("\n").map(line=>JSON.parse(line));
+    const trialUrl=updates.at(-1).url;
+    const browserId=trialUrl.split("/").at(-1);
+    assert.match(await (await fetch(base+"/inbox",{headers:{cookie:b.cookie}})).text(),new RegExp(trialUrl));
+    assert.equal((await fetch(base+trialUrl+".json",{headers:{cookie:a.cookie}})).status,404);
+    const browserSheet=await (await fetch(base+trialUrl+".json",{headers:{cookie:b.cookie}})).json();
+    assert.equal(browserSheet.workspaceId,b.token.split(".")[1]);
+    assert.equal(browserSheet.calls.items[0].status,"ok");
+    assert.equal((await decide(browserId,"approve",{cookie:b.cookie})).status,303);
+    assert.equal((await reviewCall(browserId,{cookie:b.cookie})).status,303);
+    const secondAgent = new Client({name:"second-workspace",version:"1"});
+    try {
+      await secondAgent.connect(new StreamableHTTPClientTransport(new URL(base+"/mcp"),{
+        requestInit:{headers:{Authorization:"Bearer "+b.token}},
+      }));
+      const reply = await secondAgent.callTool({name:"call",arguments:{id:browserId,tool:"read",arguments:{}}});
+      assert.equal(JSON.parse((reply.content as {text:string}[])[0].text).check.forwarded,true);
+    } finally { await secondAgent.close(); }
   }finally{
     await client.close();
     await new Promise<void>(resolve=>service.close(()=>resolve()));
