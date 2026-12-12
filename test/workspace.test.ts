@@ -135,6 +135,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(inboxResponse.headers.get("referrer-policy"),"same-origin");
     const inbox=await inboxResponse.text();
     assert.match(inbox,/Approve the new surface/);
+    assert.match(inbox,/data-label="Last gateway check">[^<]*changed/);
     const hash=sha(normalize(tools));
     const release=await fetch(base+"/inbox/hold",{method:"POST",headers:{cookie:a.cookie},redirect:"manual",
       body:new URLSearchParams({id:probed.id,action:"approve",hash})});

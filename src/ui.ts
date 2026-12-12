@@ -155,7 +155,7 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
   const format = (label:string, selected: Inbox) => {
     const rows = selected.map(row => {
       const pinned = row.pin ? quote(row.pin.hash) : "—";
-      const last = row.uses.at(-1);
+      const last = row.uses.findLast(use => use.surface !== "unchecked");
       const review = row.state === "held" && row.pin && row.held ?
         '<div class="sub">' + changeText(row.pin.tools,row.held.tools) + '</div><form class="decision" method="post" action="/inbox/hold">' +
         '<input type="hidden" name="id" value="' + escape(row.id) + '"><input type="hidden" name="hash" value="' + escape(row.held.hash) +
