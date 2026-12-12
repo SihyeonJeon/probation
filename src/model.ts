@@ -38,6 +38,9 @@ export type ProbeResult = {
   destinations?: string[];
   networkEvents?: { host: string; stage: string; connection?: number; atMs?: number }[];
   diagnostic?: string;
+  installExitCode?: number;
+  serverExitCode?: number;
+  storageBytesUsed?: number;
 };
 
 export function canonical(value: unknown): string {

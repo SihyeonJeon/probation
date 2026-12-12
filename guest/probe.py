@@ -16,6 +16,8 @@ import urllib.parse
 import ipaddress
 
 LIMIT = 512 * 1024
+NPM_STORAGE_MIB = 1024
+NPM_STORAGE_INODES = 65536
 FIELDS = ("description", "inputSchema", "outputSchema", "title", "annotations")
 SHARED = {"timingsMs": {}, "calls": [], "destinations": [], "networkEvents": []}
 CURRENT_STAGE = "sandbox_ready"
@@ -38,6 +40,60 @@ class Failure(Exception):
     def __init__(self, code, status=None):
         self.code = code
         self.status = status
+
+
+class Diagnostic:
+    def __init__(self):
+        reader, writer = os.pipe()
+        self.writer = os.fdopen(writer, "wb", buffering=0)
+        self.tail = b""
+        self.thread = threading.Thread(target=self.drain, args=(reader,), daemon=True)
+        self.thread.start()
+
+    def drain(self, reader):
+        with os.fdopen(reader, "rb", buffering=0) as stream:
+            while chunk := stream.read(8192):
+                self.tail = (self.tail + chunk)[-2048:]
+
+    def finish(self):
+        self.writer.close()
+        self.thread.join(0.2)
+        return self.tail.decode("utf8", "replace")
+
+
+def restrict_writes(root):
+    import ctypes
+    import struct
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    create_ruleset, add_rule, restrict_self = 444, 445, 446
+
+    def checked(result):
+        if result < 0:
+            raise OSError(ctypes.get_errno(), "Could not apply the guest write policy")
+        return result
+
+    abi = libc.syscall(create_ruleset, 0, 0, 1) if os.uname().machine == "x86_64" else 0
+    if abi < 2:
+        raise OSError("Landlock ABI 2 required")
+    write_file = 1 << 1
+    # Write, remove, create, and move across directories.
+    access = write_file | sum(1 << bit for bit in range(4, 14))
+    if abi >= 3:
+        access |= 1 << 14  # LANDLOCK_ACCESS_FS_TRUNCATE
+    rules = checked(libc.syscall(create_ruleset, ctypes.byref(ctypes.c_uint64(access)), 8, 0))
+    try:
+        for path, allowed in ((root, access), ("/dev/null", write_file)):
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            try:
+                rule = ctypes.create_string_buffer(struct.pack("=Qi", allowed, fd))
+                checked(libc.syscall(add_rule, rules, 1, rule, 0))
+            finally:
+                os.close(fd)
+        checked(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
+        checked(libc.syscall(restrict_self, rules, 0))
+    finally:
+        os.close(rules)
 
 
 def ms(start):
@@ -254,21 +310,39 @@ def inventory(path):
 def trial(config):
     target = config["target"]
     base = pathlib.Path.cwd()
-    home = base / "home"
-    work = base / "workspace"
-    home.mkdir()
-    work.mkdir()
-    os.chdir(work)
-    before = inventory(work)
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8",
+    bounded = config.get("enforceProxy") and target["kind"] == "npm"
+    data = base / "npm-storage" if bounded else base
+    home = data / "home"
+    work = data / "workspace"
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(home), "LANG": "C.UTF-8",
            "NPM_CONFIG_AUDIT": "false", "NPM_CONFIG_FUND": "false", "NPM_CONFIG_FETCH_RETRIES": "0",
            "UV_PYTHON_DOWNLOADS": "never", "UV_DEFAULT_INDEX": "https://pypi.org/simple"}
     result = SHARED
     stage = "sandbox_ready"
     client = None
     identity = {}
-    log = (base / "stderr").open("w+b")
+    log = None
+    before = set()
+    mounted = False
+
+    def restricted(command):
+        return [sys.executable, str(base / "probe.py"), "--restrict-writes", str(data), *command] if bounded else command
+
     try:
+        if bounded:
+            stage = "sandbox_storage"
+            stage_event(stage)
+            data.mkdir()
+            mounted = subprocess.run(["mount", "-t", "tmpfs", "-o",
+                f"size={NPM_STORAGE_MIB}m,nr_inodes={NPM_STORAGE_INODES},mode=0755,nosuid,nodev", "tmpfs", str(data)],
+                capture_output=True, timeout=6).returncode == 0
+            if not mounted:
+                raise Failure("guest_storage_policy_unavailable")
+            pathlib.Path(__file__).chmod(0o644)
+        home.mkdir()
+        work.mkdir()
+        os.chdir(work)
+        before = inventory(work)
         proxy = configure_proxy(config["allowedHosts"], env) if config.get("proxy") else None
         if config.get("enforceProxy"):
             stage = "sandbox_network"
@@ -289,18 +363,24 @@ def trial(config):
                 stage = "install"
                 stage_event(stage)
                 started = time.monotonic()
-                install = subprocess.run(["npm", "install", "--no-save", "--no-audit", "--no-fund", "--package-lock=false", spec],
-                                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=45, **identity)
+                log = Diagnostic()
+                install = subprocess.run(restricted(["npm", "install", "--no-save", "--no-audit", "--no-fund", "--package-lock=false", spec]),
+                                         env=env, stdin=subprocess.DEVNULL, stdout=log.writer,
+                                         stderr=log.writer, timeout=45, **identity)
                 result["timingsMs"]["install"] = ms(started)
                 if install.returncode:
+                    result["installExitCode"] = install.returncode
                     raise Failure("install_failed")
+                log.finish()
+                log = None
                 command = ["npx", "--offline", "--yes", spec]
             else:
                 command = ["uvx", "--from", target["name"] + "==" + target["version"],
                            target.get("executable", target["name"])]
             stage = "start"
             stage_event(stage)
-            client = Stdio(command, env, log, identity)
+            log = Diagnostic()
+            client = Stdio(restricted(command), env, log.writer, identity)
         stage = "initialize"
         stage_event(stage)
         started = time.monotonic()
@@ -368,13 +448,21 @@ def trial(config):
             result["failure"]["status"] = error.status
     finally:
         if isinstance(client, Stdio):
+            if result.get("failure", {}).get("code") == "server_exited":
+                try:
+                    result["serverExitCode"] = client.child.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
             client.close()
-        log.seek(0)
-        diagnostic = log.read(2048).decode("utf8", "replace")
-        if diagnostic:
-            result["diagnostic"] = diagnostic
-        log.close()
-        result["files"] = sorted(inventory(work) - before)[:100]
+        if log is not None:
+            diagnostic = log.finish()
+            if diagnostic:
+                result["diagnostic"] = diagnostic
+        if work.exists():
+            result["files"] = sorted(inventory(work) - before)[:100]
+        if mounted:
+            size = os.statvfs(data)
+            result["storageBytesUsed"] = (size.f_blocks - size.f_bfree) * size.f_frsize
         result["destinations"] = sorted(result["destinations"])[:500]
     return result
 
@@ -384,4 +472,8 @@ def comparable(tools):
 
 
 if __name__ == "__main__":
-    emit("REPORT", trial(json.loads(pathlib.Path(sys.argv[1]).read_text())))
+    if sys.argv[1] == "--restrict-writes":
+        restrict_writes(sys.argv[2])
+        os.execvpe(sys.argv[3], sys.argv[3:], os.environ)
+    else:
+        emit("REPORT", trial(json.loads(pathlib.Path(sys.argv[1]).read_text())))

@@ -27,23 +27,24 @@
     "order": "Round robin across queries by relevance rank, deduplicated by record ID.",
     "eligibility": "Live MCP server hit with an npm target or a query-free public HTTPS target in the search response. npm preferred.",
     "startedAt": "2026-12-12T04:50:34.785Z",
-    "finishedAt": "2026-12-12T05:40:23.241Z",
+    "finishedAt": "2026-12-12T06:08:41.810Z",
     "targets": {
       "remote": 134,
       "npm": 46
-    }
+    },
+    "npmRerunCount": 27
   },
   "metrics": [
     {
       "key": "initialize",
       "result": "Reached initialize",
-      "numerator": 153,
+      "numerator": 180,
       "denominator": 180
     },
     {
       "key": "listed",
       "result": "Answered tools/list without credentials",
-      "numerator": 96,
+      "numerator": 109,
       "denominator": 180
     },
     {
@@ -53,96 +54,142 @@
       "denominator": 180
     },
     {
-      "key": "auth_initialize",
-      "result": "Returned HTTP 401 or 403 at initialize",
-      "numerator": 49,
-      "denominator": 180
-    },
-    {
-      "key": "auth_tools_list",
-      "result": "Returned HTTP 401 or 403 at tools/list",
-      "numerator": 0,
-      "denominator": 180
-    },
-    {
       "key": "other",
       "result": "Failed for another reason",
-      "numerator": 35,
-      "denominator": 180
-    },
-    {
-      "key": "other_install",
-      "result": "Other failure at package install",
-      "numerator": 27,
+      "numerator": 22,
       "denominator": 180
     },
     {
       "key": "other_initialize",
       "result": "Other failure at initialize",
-      "numerator": 7,
+      "numerator": 18,
       "denominator": 180
     },
     {
       "key": "other_tools_list",
       "result": "Other failure at tools/list",
-      "numerator": 1,
+      "numerator": 4,
       "denominator": 180
     },
     {
       "key": "comparable",
       "result": "Listed tools and had a Wellknown tool surface",
-      "numerator": 84,
-      "denominator": 96
+      "numerator": 93,
+      "denominator": 109
     },
     {
       "key": "identical",
       "result": "Matched the indexed tool surface",
       "numerator": 71,
-      "denominator": 84
+      "denominator": 93
     },
     {
       "key": "different",
-      "result": "Differed from the indexed tool surface",
-      "numerator": 13,
-      "denominator": 84
+      "result": "Differed from the indexed tool surface (12 publisher groups)",
+      "numerator": 22,
+      "denominator": 93
     },
     {
       "key": "index_only",
-      "result": "Differing surfaces with index-only tools (61 tool names across trials)",
-      "numerator": 10,
-      "denominator": 13
+      "result": "Differing surfaces with index-only tools, 73 tool names across trials (4 publisher groups, 10 from @pipeworx)",
+      "numerator": 13,
+      "denominator": 22
     },
     {
       "key": "sandbox_only",
-      "result": "Differing surfaces with sandbox-only tools (5 tool names across trials)",
-      "numerator": 3,
-      "denominator": 13
+      "result": "Differing surfaces with sandbox-only tools, 35 tool names across trials (6 publisher groups)",
+      "numerator": 8,
+      "denominator": 22
+    },
+    {
+      "key": "same_name_changed",
+      "result": "Differing surfaces with changed fields under the same name, 226 tool names across trials (11 publisher groups)",
+      "numerator": 20,
+      "denominator": 22
     },
     {
       "key": "npm_egress",
       "result": "npm trials that contacted a host beyond the npm registry during initialize or tools/list",
       "numerator": 0,
       "denominator": 46
-    },
-    {
-      "key": "npm_no_phase_log",
-      "result": "npm trials with no logged host in either phase",
-      "numerator": 46,
-      "denominator": 46
     }
   ],
+  "publisherGroups": {
+    "method": "npm scope, unscoped npm package name, or remote hostname",
+    "byResult": {
+      "different": {
+        "exa-mcp-server": 1,
+        "@fairquery": 1,
+        "@pipeworx": 10,
+        "firecrawl-mcp": 1,
+        "geo402-mcp": 1,
+        "@foreverworks": 2,
+        "@basis1": 1,
+        "@usestring": 1,
+        "websearch-api-eval-mcp": 1,
+        "@agentsearchhq": 1,
+        "pg.ddx.io": 1,
+        "gateway.pipeworx.io": 1
+      },
+      "index_only": {
+        "@fairquery": 1,
+        "@pipeworx": 10,
+        "geo402-mcp": 1,
+        "@usestring": 1
+      },
+      "sandbox_only": {
+        "firecrawl-mcp": 1,
+        "@pipeworx": 3,
+        "geo402-mcp": 1,
+        "@usestring": 1,
+        "websearch-api-eval-mcp": 1,
+        "@agentsearchhq": 1
+      },
+      "same_name_changed": {
+        "exa-mcp-server": 1,
+        "@fairquery": 1,
+        "@pipeworx": 9,
+        "firecrawl-mcp": 1,
+        "geo402-mcp": 1,
+        "@foreverworks": 2,
+        "@basis1": 1,
+        "@usestring": 1,
+        "@agentsearchhq": 1,
+        "pg.ddx.io": 1,
+        "gateway.pipeworx.io": 1
+      }
+    },
+    "npmListed": {
+      "exa-mcp-server": 1,
+      "@fairquery": 1,
+      "@pipeworx": 12,
+      "rss-reader-mcp": 1,
+      "firecrawl-mcp": 1,
+      "pagetranslate-mcp": 1,
+      "geo402-mcp": 1,
+      "@foreverworks": 2,
+      "@basis1": 1,
+      "mcp-film": 1,
+      "@usestring": 1,
+      "websearch-api-eval-mcp": 1,
+      "@agentsearchhq": 1,
+      "@convertcom": 1,
+      "novada-mcp": 1,
+      "olostep-mcp": 1
+    }
+  },
   "timing": {
-    "trialMedianMs": 52574.5,
-    "sandboxMedianMs": 48768.5,
+    "trialMedianMs": 53058.0,
+    "sandboxMedianMs": 48971.0,
     "trialMedianByKindMs": {
       "remote": 52079.5,
-      "npm": 58640.5
+      "npm": 61408.5
     }
   },
   "usage": {
-    "vcpuHoursFromProviderTimestamps": 3.8139,
+    "vcpuHoursFromProviderTimestamps": 3.9272,
     "trialsWithProviderTimestamps": 180,
-    "wellknownRequests": 736,
+    "wellknownRequests": 952,
     "peakWellknownRequestsPerMinute": 36
   },
   "trials": [
@@ -163,9 +210,9 @@
       "name": "Olostep MCP Server",
       "handle": "olostep-olostep-mcp-server",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": null,
-      "sandboxTools": null,
+      "sandboxTools": 8,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -319,9 +366,9 @@
       "name": "Exa MCP Server",
       "handle": "exa",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 2,
-      "sandboxTools": null,
+      "sandboxTools": 2,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -475,7 +522,7 @@
       "name": "You.com Web Access & AI",
       "handle": "you-com-web-access-ai",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -547,7 +594,7 @@
       "name": "DIVZ PostgreSQL",
       "handle": "divz-postgresql",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -631,7 +678,7 @@
       "name": "Geekflare",
       "handle": "com-geekflare-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": 16,
       "sandboxTools": null,
       "hosts": [
@@ -655,7 +702,7 @@
       "name": "GitHubCard",
       "handle": "githubcard",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": 11,
       "sandboxTools": null,
       "hosts": [
@@ -667,7 +714,7 @@
       "name": "Find MCP - Agentage MCP Directory",
       "handle": "agentage-find-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at tools/list",
       "indexTools": 3,
       "sandboxTools": null,
       "hosts": [
@@ -751,9 +798,9 @@
       "name": "AgentSearch (agentsearchhq.com)",
       "handle": "agentsearch-agentsearchhq-com",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 6,
-      "sandboxTools": null,
+      "sandboxTools": 8,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -787,7 +834,7 @@
       "name": "githunt-mcp",
       "handle": "githunt-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -859,9 +906,9 @@
       "name": "ECB exchange rates",
       "handle": "ecb-exchange-rates",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 4,
-      "sandboxTools": null,
+      "sandboxTools": 4,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -883,9 +930,9 @@
       "name": "String Web Access MCP server",
       "handle": "web-access",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 4,
-      "sandboxTools": null,
+      "sandboxTools": 3,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -895,7 +942,7 @@
       "name": "Weather",
       "handle": "thx93-weather",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": 3,
       "sandboxTools": null,
       "hosts": [
@@ -1039,9 +1086,9 @@
       "name": "Firecrawl MCP Server",
       "handle": "firecrawl-mcp-server",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 3,
-      "sandboxTools": null,
+      "sandboxTools": 28,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1099,7 +1146,7 @@
       "name": "nlqdb — analytical memory for AI agents",
       "handle": "nlqdb-analytical-memory-for-ai-agents",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -1147,9 +1194,9 @@
       "name": "Convert Experiences",
       "handle": "convertcom-mcp-server",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": null,
-      "sandboxTools": null,
+      "sandboxTools": 18,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1183,9 +1230,9 @@
       "name": "Novada MCP",
       "handle": "novada-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": null,
-      "sandboxTools": null,
+      "sandboxTools": 37,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1219,7 +1266,7 @@
       "name": "Lara Translate MCP Server",
       "handle": "translated-lara-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -1267,7 +1314,7 @@
       "name": "Arettic",
       "handle": "arettic",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -1315,9 +1362,9 @@
       "name": "kwp-lab-rss-reader-mcp",
       "handle": "kwp-lab-rss-reader-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": null,
-      "sandboxTools": null,
+      "sandboxTools": 2,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1531,7 +1578,7 @@
       "name": "PlugMCP directory MCP",
       "handle": "plugmcp-directory",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at tools/list",
       "indexTools": 9,
       "sandboxTools": null,
       "hosts": [
@@ -1615,9 +1662,9 @@
       "name": "Web Search API Eval",
       "handle": "web-search-api-eval",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 11,
-      "sandboxTools": null,
+      "sandboxTools": 12,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1675,7 +1722,7 @@
       "name": "Maxwell Directory (x402 + MCP)",
       "handle": "maxwell-directory-x402-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at tools/list",
       "indexTools": 39,
       "sandboxTools": null,
       "hosts": [
@@ -1735,9 +1782,9 @@
       "name": "Geo402 Geo Search and Web Fetch",
       "handle": "geo402-geo-web-fetch",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 10,
-      "sandboxTools": null,
+      "sandboxTools": 8,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1855,9 +1902,9 @@
       "name": "BNR exchange rates",
       "handle": "bnr-exchange-rates",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 5,
-      "sandboxTools": null,
+      "sandboxTools": 5,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -1939,7 +1986,7 @@
       "name": "MIND",
       "handle": "astramindapp-mcp-server",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": null,
       "sandboxTools": null,
       "hosts": [
@@ -2047,9 +2094,9 @@
       "name": "Fairquery Agent Trust & Data Safety",
       "handle": "fairquery-agent-trust-data-safety",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Listed tools",
       "indexTools": 21,
-      "sandboxTools": null,
+      "sandboxTools": 14,
       "hosts": [
         "registry.npmjs.org"
       ]
@@ -2215,7 +2262,7 @@
       "name": "mcp",
       "handle": "dmarc-examiner-mcp",
       "kind": "npm",
-      "outcome": "Failed at package install",
+      "outcome": "Failed at initialize",
       "indexTools": 21,
       "sandboxTools": null,
       "hosts": [

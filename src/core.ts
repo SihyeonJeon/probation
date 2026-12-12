@@ -198,7 +198,8 @@ export class Core {
       timeline: { stages: pending.stages, readyMs: run.readyMs === undefined ? undefined : sandboxStart + run.readyMs, measurementsMs: run.probe.timingsMs, sandboxMs: run.ms,
         elapsedMs: Math.round(performance.now() - started),
         method: "Client elapsed time and guest protocol timings. Package and initialization timings are combined for uvx." },
-      untrustedData: { diagnostic: run.probe.diagnostic },
+      untrustedData: { diagnostic: run.probe.diagnostic, installExitCode: run.probe.installExitCode,
+        serverExitCode: run.probe.serverExitCode, storageBytesUsed: run.probe.storageBytesUsed },
     };
     return { ...evidence, receipt: await this.receipt(evidence) };
   }

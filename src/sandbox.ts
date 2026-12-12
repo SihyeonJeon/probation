@@ -234,8 +234,9 @@ async function prepareSandRun(base: string, key: string, path: string, input: Sa
   for (const [name, content] of files) await uploadSandFile(base, key, path, directory + "/" + name, content);
   const setup = bootstrap ? "echo STAGE runtime_bootstrap; began=$(date +%s%3N); echo BOOTSTRAP_AT $began; sh bootstrap.sh " + input.target.kind +
     "; echo BOOTSTRAP_MS $(($(date +%s%3N)-began)); chmod -R a+rX runtime; " : "";
+  const fileLimit = freeEc2 && input.target.kind === "npm" ? "" : "ulimit -f 4096; ";
   return "set -eu; umask 077; cd " + directory + "; " + setup +
-    "ulimit -f 4096; env -i PATH=\"$PWD/runtime/bin:$PATH\" LANG=C.UTF-8 timeout -k 2 88 python3 probe.py config.json";
+    fileLimit + "env -i PATH=\"$PWD/runtime/bin:$PATH\" LANG=C.UTF-8 timeout -k 2 88 python3 probe.py config.json";
 }
 
 export class SandcoverySandbox implements Sandbox {

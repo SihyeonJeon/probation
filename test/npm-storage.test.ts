@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const exec = promisify(execFile);
+const probe = fileURLToPath(new URL("../guest/probe.py", import.meta.url));
+
+test("npm installs from a registry document above the old guest file limit", async context => {
+  const parent = process.env.PROBATION_TEST_TMP ?? tmpdir();
+  const root = await mkdtemp(join(parent, "probation-npm-test-"));
+  const pkg = { name: "probation-storage-fixture", version: "1.0.0" };
+  const server = createServer();
+  try {
+    await mkdir(join(root, "package"));
+    await writeFile(join(root, "package", "package.json"), JSON.stringify(pkg));
+    await exec("tar", ["-czf", join(root, "fixture.tgz"), "-C", root, "package"]);
+    const tarball = await readFile(join(root, "fixture.tgz"));
+    let documentReads = 0;
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const listener = server.address();
+    assert.ok(listener && typeof listener === "object");
+    const registry = "http://127.0.0.1:" + listener.port;
+    const document = JSON.stringify({ name: pkg.name, "dist-tags": { latest: pkg.version },
+      versions: { [pkg.version]: { ...pkg, description: "a".repeat(9 * 1024 * 1024),
+        dist: { tarball: registry + "/fixture.tgz" } } } });
+    assert.ok(Buffer.byteLength(document) > 8 * 1024 * 1024);
+    server.on("request", (request, response) => {
+      if (request.url === "/fixture.tgz") return response.end(tarball);
+      if (request.url !== "/" + pkg.name) {
+        response.writeHead(404);
+        return response.end();
+      }
+      documentReads++;
+      response.setHeader("Content-Type", "application/json");
+      response.setHeader("Content-Length", Buffer.byteLength(document));
+      response.end(document);
+    });
+    const args = ["npm", "install", "--registry=" + registry, "--no-audit", "--no-fund", "--ignore-scripts",
+      "--fetch-retries=0", "--no-package-lock", "--no-update-notifier", pkg.name + "@" + pkg.version];
+    const uncapped = join(root, "uncapped");
+    const capped = join(root, "capped");
+    await mkdir(uncapped);
+    await mkdir(capped);
+    const env = (directory: string) => ({ PATH: process.env.PATH!, HOME: directory, TMPDIR: directory });
+    await assert.rejects(exec("sh", ["-c", 'ulimit -f 4096; exec "$@"', "probe", ...args],
+      { cwd: capped, env: env(capped), timeout: 20_000 }), /EFBIG|File too large/i);
+    if (process.platform !== "linux" || process.arch !== "x64") {
+      context.skip("The production write boundary uses Linux x86-64 Landlock.");
+      return;
+    }
+    await exec("python3", [probe, "--restrict-writes", root, ...args],
+      { cwd: uncapped, env: env(uncapped), timeout: 20_000 });
+    const installed = await readFile(join(uncapped, "node_modules", pkg.name, "package.json"), "utf8");
+    assert.deepEqual(JSON.parse(installed), pkg);
+    assert.ok(documentReads >= 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

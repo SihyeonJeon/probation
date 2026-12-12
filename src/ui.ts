@@ -7,7 +7,7 @@ import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null };
 type Survey = {
-  sample: { count: number; date: string; needs: string[] };
+  sample: { count: number; date: string; needs: string[]; npmRerunCount?: number };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
   trials: { id: string; name: string; handle: string | null; kind: "npm" | "remote"; outcome: string;
     indexTools: number | null; sandboxTools: number | null; hosts: string[] }[];
@@ -135,8 +135,13 @@ export async function renderSurvey(github?: string) {
     cell("Runs as", row.kind === "npm" ? "npm package" : "remote endpoint") + cell("Outcome", escape(row.outcome)) +
     cell("Index tools", escape(row.indexTools), "num") + cell("Sandbox tools", escape(row.sandboxTools), "num") +
     cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"]);
+  const correction = sample.npmRerunCount ?
+    " We reran " + sample.npmRerunCount + " npm trials after a file-size limit in Probation's own sandbox stopped their installs." : "";
   const method = "On " + sample.date + " UTC, we requested up to 40 live MCP results per need from Wellknown for " + andList(sample.needs) +
-    ". We took distinct results in round-robin search order, favored npm when available, and ran initialize and tools/list without credentials in Sandcovery Free under the default host allowlist.";
+    ". We took distinct results in round-robin search order, favored npm when available, and ran initialize and tools/list without credentials in Sandcovery Free under the default host allowlist." +
+    correction +
+    " The npm allowlist permits only the npm registry. The proxy logs successful host contacts and omits refused attempts." +
+    " Publisher groups use the npm scope, the package name for unscoped npm packages, or the remote hostname.";
   return template("survey", { count: String(sample.count), method: escape(method), totals, candidates, github: gitHub(github) });
 }
 
@@ -181,7 +186,8 @@ const stageNames: Record<string,string> = {
   sandbox_ready: "Sandbox ready", install: "Package install", start: "Server start", initialize: "Initialize",
   tools_list: "tools/list", probe: "Probe calls", cleanup: "Sandbox cleanup", index: "Index lookup", sandbox_start: "Sandbox start",
   runtime_bootstrap: "Guest runtime", sandbox_upload: "Stage inputs", sandbox_exec: "Run the probe",
-  sandbox_network: "Configure guest network", destroyed: "Sandbox destroyed", sandbox: "Sandbox",
+  sandbox_network: "Configure guest network", sandbox_storage: "guest storage setup",
+  destroyed: "Sandbox destroyed", sandbox: "Sandbox",
   endpoint_reached: "endpoint reached", runtime_ready: "guest runtime ready",
 };
 const failureText: Record<string,string> = {
