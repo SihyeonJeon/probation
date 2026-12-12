@@ -27,6 +27,11 @@ export const trialInput = z.object({
   expectedHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type Target = z.infer<typeof target>;
+export function sameTarget(left: Target | undefined, right: Target) {
+  if (!left || left.kind !== right.kind) return false;
+  return left.kind === "remote" && right.kind === "remote" ? left.url === right.url :
+    left.kind !== "remote" && right.kind !== "remote" && left.name === right.name && left.version === right.version;
+}
 export type TrialInput = z.infer<typeof trialInput>;
 export type Tool = { name: string; description?: unknown; inputSchema?: unknown; outputSchema?: unknown; title?: unknown; annotations?: unknown };
 export type Failure = { stage: string; code: string; status?: number };

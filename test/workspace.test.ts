@@ -9,10 +9,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Core } from "../src/core.ts";
 import { handler } from "../src/http.ts";
 import { IndexClient } from "../src/index-client.ts";
-import { normalize, sha, type Tool } from "../src/model.ts";
+import { normalize, sha, trialInput, type Tool } from "../src/model.ts";
 import type { Sandbox } from "../src/sandbox.ts";
 import { FileStore } from "../src/store.ts";
 import { trialOffers } from "../src/offer.ts";
+import { Workspaces } from "../src/workspace.ts";
 
 async function listen(server: Server) {
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -30,6 +31,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
   let hosts = ["example.com"];
   let callError = false;
   let forwarded = 0;
+  let starts = 0;
   const fixture = createServer(async (request,response) => {
     const chunks=[];
     for await (const chunk of request) chunks.push(chunk);
@@ -44,6 +46,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
   const rpc = async (method:string,params?:unknown) =>
     (await (await fetch(upstream,{method:"POST",body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})})).json()).result;
   const sandbox: Sandbox = { name:"Fixture sandbox", async run(input) {
+    starts++;
     await rpc("initialize");
     const { tools: listed } = await rpc("tools/list");
     const same = sha(normalize(listed)) === sha(normalize(input.expectedTools ?? []));
@@ -91,6 +94,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const find=await mcp("find",{need:"fixture",limit:10});
     assert.equal(find.candidates.length,6);
     assert.match(find.limitNote,/six/);
+    assert.deepEqual(await mcp("approved",{}),{servers:[],message:"Nothing is approved yet. Use find and trial."});
     const listed=await mcp("trial",{candidateId:record.id,target});
     assert.match(listed.next.message,/^No probe call has run yet\./);
     const probed=await mcp("trial",{candidateId:record.id,target,expectedHash:listed.surface.hash,
@@ -113,7 +117,19 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal((await invoke(listed.id)).check.forwarded,false);
     assert.equal((await decide(probed.id,"approve",{cookie:a.cookie})).status,303);
     assert.equal((await mcp("decision",{id:probed.id})).decision.decision,"approve");
-    assert.equal((await mcp("approved",{}))[0].id,probed.id);
+    const usable=await mcp("approved",{});
+    assert.match(usable.message,/Use call with an entry's id.*No new trial is needed/);
+    assert.equal(usable.servers[0].id,probed.id);
+    assert.deepEqual(usable.servers[0].callExample,{id:probed.id,tool:"read",arguments:{}});
+    assert.equal(usable.servers[0].untrustedData.callExample,undefined);
+    const beforeRepeat=starts;
+    for (const input of [{candidateId:record.id},{candidateId:record.id,target,calls:[{tool:"read",arguments:{}}]}]) {
+      const repeat=await mcp("trial",input);
+      assert.equal(repeat.id,probed.id);
+      assert.equal(repeat.state,"already approved");
+      assert.match(repeat.message,/^Use call with this id\. Run recheck/);
+    }
+    assert.equal(starts,beforeRepeat);
     const good=await invoke(probed.id);
     assert.deepEqual(good.untrustedData.content,[{type:"text",text:"<fixture>"}]);
     assert.equal(good.check.forwarded,true);
@@ -145,7 +161,10 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(mismatch.check.forwarded,false);
     assert.equal(mismatch.check.surface,"changed");
     assert.deepEqual(mismatch.changes.untrustedData.trialOnly,["extra"]);
-    assert.equal((await mcp("approved",{})).length,0);
+    assert.equal((await mcp("approved",{})).servers.length,0);
+    const heldProbe=await client.callTool({name:"trial",arguments:{candidateId:record.id,target,calls:[{tool:"read",arguments:{}}]}});
+    assert.equal(heldProbe.isError,true);
+    assert.match((heldProbe.content as {text:string}[])[0].text,/Held and stopped servers cannot run probes/);
     assert.equal((await invoke(probed.id)).check.forwarded,false);
     assert.equal((await reviewCall(probed.id,{cookie:a.cookie})).status,303);
     const heldUse=(await mcp("evidence",{id:probed.id})).use.at(-1);
@@ -201,4 +220,39 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     await new Promise<void>(resolve=>fixture.close(()=>resolve()));
     await rm(root,{recursive:true,force:true});
   }
+});
+
+test("a new npm version gets a fresh trial even when an older version was approved",async () => {
+  const root = await mkdtemp(join(tmpdir(),"probation-version-"));
+  let version = "1.0.0";
+  const starts: string[] = [];
+  class PackageIndex extends IndexClient {
+    override async details() {
+      return { record:{observed:{package:{registry:"npm",name:"fixture-mcp",latestVersion:version}}},
+        unavailable:[], requests:[] };
+    }
+  }
+  const core = new Core({
+    index:new PackageIndex(),store:new FileStore(root),publicUrl:"http://localhost",extraHosts:new Set(),
+    sandbox:{name:"Fixture sandbox",async run(input){
+      assert.equal(input.target.kind,"npm");
+      if(input.target.kind==="npm") starts.push(input.target.version);
+      return {probe:{tools:[tool],calls:[],timingsMs:{}},ms:1,cleanup:"destroyed",networkMethod:"Fixture."};
+    }},
+  });
+  const workspaces = new Workspaces(core,true);
+  try {
+    const workspace = await workspaces.create();
+    const input = trialInput.parse({candidateId:record.id});
+    const first = await workspaces.trial(workspace,input);
+    await workspaces.review(workspace,first.id,"approve","");
+    const repeat = await workspaces.trial(workspace,input);
+    assert.equal(repeat.state,"already approved");
+    assert.equal(repeat.id,first.id);
+    version="2.0.0";
+    const changed = await workspaces.trial(workspace,input);
+    assert.equal(changed.state,"finished");
+    assert.notEqual(changed.id,first.id);
+    assert.deepEqual(starts,["1.0.0","2.0.0"]);
+  } finally { await rm(root,{recursive:true,force:true}); }
 });

@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
-import { canonical, couldNotTry, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+import { canonical, couldNotTry, difference, normalize, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
 import type { Offer } from "./offer.ts";
@@ -140,7 +140,7 @@ export class Workspaces {
     return demoTools.slice(0, await this.core.workspaceStore.get("demo-change",id) ? 2 : 1);
   }
   private sameTarget(entry: Entry, input: TrialInput) {
-    return input.target ? canonical(entry.target) === canonical(input.target) : entry.candidateId === input.candidateId;
+    return input.target ? sameTarget(entry.target,input.target) : entry.candidateId === input.candidateId;
   }
   async trial(id: string, input: TrialInput, {browser,once}: TrialOptions = {}) {
     return this.locked(id, async () => {
@@ -148,16 +148,22 @@ export class Workspaces {
       const entries = (await Promise.all(ids.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
       const existing = once && entries.find(entry => entry.candidateId === input.candidateId);
       if (existing) return this.evidence(id,existing.id);
-      if (entries.length >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
-      // An approval governs every invocation through Probation for this target, including probe requests.
-      if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
-        (entry.candidateId === input.candidateId || this.sameTarget(entry,input)))) {
-        throw new ServiceError(409, "Use call for an approved server. Held and stopped servers cannot run probes.");
-      }
       const demo = input.candidateId === demoCandidate ? {
         candidateId: demoCandidate, name: demoName, target: this.demoTarget(id), need: input.need,
       } : undefined;
-      const effective = demo ? { ...input, target: demo.target } : input;
+      const approved = entries.filter(entry => entry.state === "in use" && this.supports(entry.target));
+      const selected = demo?.target ?? browser?.offer.target ?? input.target ??
+        (approved.length ? await this.core.defaultTarget(input.candidateId) : undefined);
+      const effective = { ...input,target:selected };
+      const sameApproval = selected && approved.find(entry => this.sameTarget(entry,effective));
+      if (sameApproval) return { state:"already approved" as const, id:sameApproval.id,
+        message:"Use call with this id. Run recheck to compare the server again in a fresh sandbox." };
+      if (entries.length >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
+      // An approval governs every invocation through Probation for this target, including probe requests.
+      if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
+        this.sameTarget(entry,effective))) {
+        throw new ServiceError(409, "Use call for an approved server. Held and stopped servers cannot run probes.");
+      }
       let expected: Tool[] | undefined;
       if (effective.calls.length && effective.expectedHash) {
         for (const prior of entries.filter(entry => this.sameTarget(entry,effective))) {
@@ -241,9 +247,15 @@ export class Workspaces {
     });
   }
   async approved(id: string) {
-    return (await this.inbox(id)).filter(entry => entry.state === "in use" && entry.pin && this.supports(entry.target)).map(entry => ({
-      id: entry.id, name: entry.name, hash: entry.pin!.hash, untrustedData: { tools: entry.pin!.tools },
-    }));
+    const servers = (await this.inbox(id)).flatMap(entry => {
+      if (entry.state !== "in use" || !entry.pin?.tools.length || !this.supports(entry.target)) return [];
+      const {hash,tools} = entry.pin;
+      return [{ id:entry.id, name:entry.name, hash, untrustedData:{tools},
+        callExample:{id:entry.id, tool:tools[0].name, arguments:{}} }];
+    });
+    return { servers, message:servers.length ?
+      "These servers are approved for this workspace. Use call with an entry's id, a tool name and arguments. No new trial is needed." :
+      "Nothing is approved yet. Use find and trial." };
   }
   private supports(target: Entry["target"]) {
     return target?.kind === "remote" || (this.npmEnabled && target?.kind === "npm");
@@ -330,7 +342,7 @@ export class Workspaces {
   }
 }
 
-export function agentTrial(sheet: Awaited<ReturnType<Workspaces["evidence"]>>) {
+export function agentTrial(sheet: Awaited<ReturnType<Workspaces["trial"]>>) {
   if (sheet.state !== "finished" || !sheet.failure || sheet.surface) return sheet;
   const next = couldNotTry(sheet.failure);
   return { ...sheet, ...next, workspaceState:next.state, next };

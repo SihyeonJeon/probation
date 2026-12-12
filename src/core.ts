@@ -1,5 +1,5 @@
 import { randomUUID, sign, type KeyObject } from "node:crypto";
-import { canonical, difference, normalize, probeSucceeded, sha, type Tool, type TrialInput } from "./model.ts";
+import { canonical, difference, normalize, probeSucceeded, sameTarget, sha, type Tool, type TrialInput } from "./model.ts";
 import { IndexClient, targets } from "./index-client.ts";
 import type { EvidenceStore } from "./store.ts";
 import type { FindResult } from "./index-client.ts";
@@ -131,6 +131,9 @@ export class Core {
     return execution;
   }
   private activeCalls = 0;
+  async defaultTarget(candidateId: string) {
+    return targets(await this.options.index.details(candidateId))[0];
+  }
   async gateway(request: Parameters<Sandbox["run"]>[0]) {
     this.reserve();
     this.activeCalls++;
@@ -163,13 +166,8 @@ export class Core {
     const index = input.candidateId === "ag_probationdemo" && offered ?
       { unavailable: [], requests: [] } as Awaited<ReturnType<IndexClient["details"]>> : await this.options.index.details(input.candidateId, fresh);
     const candidates = targets(index);
-    const selected = input.target
-      ? candidates.find(candidate => {
-          if (candidate.kind !== input.target?.kind) return false;
-          if (candidate.kind === "remote") return input.target.kind === "remote" && candidate.url === input.target.url;
-          return input.target.kind !== "remote" && candidate.name === input.target.name && candidate.version === input.target.version;
-        })
-      : candidates[0];
+    const requested = input.target;
+    const selected = requested ? candidates.find(candidate => sameTarget(candidate, requested)) : candidates[0];
     const previous = offered ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
       sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined;
     const target = offered?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
