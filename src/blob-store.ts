@@ -21,7 +21,7 @@ export class BlobStore implements EvidenceStore {
   get<T>(kind: Kind, id: string) { return this.read<T>(kind + "-" + sheetId.parse(id) + ".json"); }
   async put(kind: Kind, id: string, value: unknown) {
     const path = kind + "-" + sheetId.parse(id) + ".json";
-    try { await this.write(path, value, kind === "recheck"); return true; }
+    try { await this.write(path, value, kind === "recheck" || kind === "workspace"); return true; }
     catch (error) {
       if (error instanceof BlobPreconditionFailedError || (error instanceof Error && /already exists/i.test(error.message))) return false;
       throw error;

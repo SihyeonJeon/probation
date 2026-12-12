@@ -18,7 +18,7 @@ type Options = {
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Recheck = Awaited<ReturnType<Core["recheck"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string };
-export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string;
+export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string; workspaceId?: string;
   stages: { name: string; ms: number }[] };
 
 type DemoPrior = {
@@ -26,11 +26,28 @@ type DemoPrior = {
   candidate: { untrustedData: { name?: string; handle?: string } };
   index: { observation?: { endpointId?: string; lastSeenAt?: string; untrustedData: { tools: Tool[] } } | null };
 };
+function compareBehavior(pinned: Sheet, trial: Sheet, calls: TrialInput["calls"]) {
+  const previous = pinned.network.items?.map(item => item.host);
+  const observed = trial.network.items?.map(item => item.host);
+  const hosts = previous && observed ? {
+    added: observed.filter(host => !previous.includes(host)).sort(),
+    removed: previous.filter(host => !observed.includes(host)).sort(),
+  } : null;
+  const status = (sheet: Sheet, position: number) => {
+    const status = sheet.calls.items[position]?.status;
+    if (!status || status === "tool_missing") return "unavailable";
+    return status === "ok" || status === "ok_output_omitted" ? "succeeded" : "failed";
+  };
+  return { hosts, probes: calls.map((call, position) =>
+    ({ tool: call.tool, before: status(pinned, position), after: status(trial, position) })) };
+}
 export class Core {
   private readonly options: Options;
   private readonly running = new Map<string, Pending>();
   constructor(options: Options) { this.options = options; }
   archived(id: string) { return this.options.store.archived?.(id) ?? false; }
+  get workspaceStore() { return this.options.store; }
+  get applicationUrl() { return this.options.publicUrl; }
   recordedByAgent(id: string) { return this.options.store.recordedByAgent?.(id) ?? false; }
   find(need: string, limit: number, update?: (data: FindResult) => void) { return this.options.index.find(need, limit, update); }
   async list() {
@@ -42,7 +59,7 @@ export class Core {
         declared.set(sheet.candidateId, sheet.candidate.untrustedData);
       }
     }
-    const visible = sheets.filter(sheet => sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0);
+    const visible = sheets.filter(sheet => !sheet.workspaceId && sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0);
     const byId = new Map(visible.map(sheet => [sheet.id, sheet]));
     const recorded = (this.options.store.recordedRows?.() ?? []).flatMap(id => byId.get(id) ?? []);
     return [...visible.filter(sheet => !this.archived(sheet.id)).slice(0, 8 - recorded.length), ...recorded].map(sheet =>
@@ -76,21 +93,27 @@ export class Core {
   async getRecheck(id: string) {
     return this.options.store.get<Recheck>("recheck", id);
   }
-  async recheck(id: string, update?: (pending: Pending) => void) {
+  async recheck(id: string, update?: (pending: Pending) => void, baseline?: Tool[]) {
     const pinned = await this.options.store.get<Sheet>("sheet", id);
     const decision = await this.options.store.get<Decision>("decision", id);
     if (!pinned?.target || decision?.decision !== "approve" || !decision.hash) {
       throw new ServiceError(404, "Pinned approval not found.");
     }
+    const calls = pinned.requestedCalls ?? pinned.calls.items.map(call => ({ tool: call.tool, arguments: call.arguments ?? {} }));
+    const approvedTools = baseline ?? pinned.surface!.untrustedData.tools;
+    const approvedHash = sha(normalize(approvedTools));
     const { execution } = this.begin({
       candidateId: pinned.candidateId, target: pinned.target, need: pinned.need,
-      extraHosts: pinned.extraHosts, calls: [],
-    }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }));
+      extraHosts: pinned.extraHosts, calls,
+    }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }), false,
+      { candidateId: pinned.candidateId, target: pinned.target, name: pinned.candidate.untrustedData.name ?? pinned.candidateId },
+      pinned.workspaceId, approvedTools, true);
     const trial = await execution;
     const result = {
-      trial, approvedHash: decision.hash,
-      state: trial.surface && !trial.failure
-        ? (trial.surface.hash === decision.hash ? "matches" as const : "changed" as const) : "unavailable" as const,
+      trial, approvedHash, approvedTools,
+      state: trial.surface
+        ? (trial.surface.hash === approvedHash ? "matches" as const : "changed" as const) : "unavailable" as const,
+      behavior: calls.length ? compareBehavior(pinned, trial, calls) : undefined,
       indexChangesSinceApproval: trial.index.changeEvents?.filter(item => typeof item.at === "string" && item.at > decision.at) ?? null,
       historyLimit: "Wellknown returns at most the 500 most recent surface-change events.",
     };
@@ -107,25 +130,38 @@ export class Core {
     }
     return execution;
   }
-  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, preset = false, offered?: Offer) {
-    if (this.running.size >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
+  private activeCalls = 0;
+  async gateway(request: Parameters<Sandbox["run"]>[0]) {
+    this.reserve();
+    this.activeCalls++;
+    try { return await this.options.sandbox.run(request); }
+    finally { this.activeCalls--; }
+  }
+  private reserve() {
+    if (this.running.size + this.activeCalls >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
+  }
+  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, preset = false, offered?: Offer,
+    workspaceId?: string, expectedTools?: Tool[], recheck = false) {
+    this.reserve();
     if (input.extraHosts.some(host => !this.options.extraHosts.has(host))) {
       throw new ServiceError(403, "One or more extra hosts need service approval.");
     }
     const id = randomUUID();
     const pending: Pending = { id, state: "running", candidateId: input.candidateId, need: input.need,
-      startedAt: new Date().toISOString(), name: offered?.name, target: offered?.target ?? input.target, calls: input.calls, stages: [{ name: "index", ms: 0 }] };
+      startedAt: new Date().toISOString(), name: offered?.name, target: offered?.target ?? input.target, calls: input.calls, workspaceId, stages: [{ name: "index", ms: 0 }] };
     this.running.set(id, pending);
     update?.(pending);
-    const execution = this.execute(input, pending, fresh, update, preset, offered).then(async sheet => {
+    const execution = this.execute(input, pending, fresh, update, preset, offered, expectedTools, recheck).then(async sheet => {
       await this.options.store.put("sheet", id, sheet);
       return sheet;
     }).finally(() => this.running.delete(id));
     return { pending, execution };
   }
-  async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer) {
+  async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer,
+    expectedTools?: Tool[], recheck = false) {
     const started = performance.now();
-    const index = await this.options.index.details(input.candidateId, fresh);
+    const index = input.candidateId === "ag_probationdemo" && offered ?
+      { unavailable: [], requests: [] } as Awaited<ReturnType<IndexClient["details"]>> : await this.options.index.details(input.candidateId, fresh);
     const candidates = targets(index);
     const selected = input.target
       ? candidates.find(candidate => {
@@ -137,11 +173,11 @@ export class Core {
     const previous = offered ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
       sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined;
     const target = offered?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
-    let expected: Tool[] | undefined;
-    if (target && input.calls.length && input.expectedHash) {
+    let expected = expectedTools;
+    if (!expected && target && input.calls.length && input.expectedHash) {
       // The full surface comes from a previous saved run for this exact target, never from agent-supplied schemas.
       const recent = await this.options.store.recent<Sheet>(250);
-      expected = recent.find(sheet => sheet.candidateId === input.candidateId &&
+      expected = recent.find(sheet => (!pending.workspaceId || sheet.workspaceId === pending.workspaceId) && sheet.candidateId === input.candidateId &&
         canonical(sheet.target) === canonical(target) && sheet.surface && sheet.surface.hash === input.expectedHash)?.surface?.untrustedData.tools;
     }
     pending.name ??= index.record?.declared?.name ?? index.hit?.name ?? previous?.candidate.untrustedData.name;
@@ -180,6 +216,8 @@ export class Core {
     const evidence = {
       id: pending.id, state: "finished" as const, publicUrl: this.options.publicUrl + "/t/" + pending.id,
       startedAt: pending.startedAt, finishedAt: new Date().toISOString(), candidateId: input.candidateId, need: input.need,
+      ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
+      ...(input.calls.length ? { requestedCalls: input.calls } : {}),
       candidate: { untrustedData: { name: pending.name, handle: index.record?.handle ?? index.hit?.handle ?? previous?.candidate.untrustedData.handle } },
       target, extraHosts: input.extraHosts, provider: this.options.sandbox.name,
       providerFacts: run.providerFacts,
@@ -201,7 +239,8 @@ export class Core {
       untrustedData: { diagnostic: run.probe.diagnostic, installExitCode: run.probe.installExitCode,
         serverExitCode: run.probe.serverExitCode, storageBytesUsed: run.probe.storageBytesUsed },
     };
-    return { ...evidence, receipt: await this.receipt(evidence) };
+    return { ...evidence, receipt: recheck || input.candidateId === "ag_probationdemo"
+      ? { state: "key_unavailable" as const, stored: false } : await this.receipt(evidence) };
   }
   private async receipt(evidence: {id: string; candidateId: string; startedAt: string; finishedAt: string;
     need?: string; surface: { hash: string } | null; failure: unknown; cleanup: RunResult["cleanup"]}) {

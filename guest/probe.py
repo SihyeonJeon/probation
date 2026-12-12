@@ -1,5 +1,6 @@
 """Run inside a disposable sandbox with no service credentials."""
 import http.client
+import hashlib
 import json
 import os
 import pathlib
@@ -428,12 +429,16 @@ def trial(config):
                 item = {"tool": call["tool"], "status": "tool_missing"}
                 if any(tool["name"] == call["tool"] for tool in tools):
                     try:
+                        item["attempted"] = True
                         reply = client.call({"jsonrpc": "2.0", "id": number, "method": "tools/call",
                                              "params": {"name": call["tool"], "arguments": call["arguments"]}})
-                        data = reply.get("error", reply.get("result"))
-                        item["status"] = "rpc_error" if "error" in reply else "tool_error" if (data or {}).get("isError") else "ok"
-                        if len(json.dumps(data)) <= 16384:
-                            item["untrustedData"] = data
+                        reply_data = reply.get("error", reply.get("result"))
+                        item["status"] = "rpc_error" if "error" in reply else "tool_error" if isinstance(reply_data, dict) and reply_data.get("isError") else "ok"
+                        payload = json.dumps(reply_data, ensure_ascii=True, separators=(",", ":"))
+                        item["summary"] = {"bytes": len(payload), "sha256": hashlib.sha256(payload.encode()).hexdigest(),
+                                           "preview": payload[:500]}
+                        if len(payload) <= 16384:
+                            item["untrustedData"] = reply_data
                         else:
                             item["status"] += "_output_omitted"
                     except (Failure, OSError, ValueError) as error:
@@ -468,7 +473,7 @@ def trial(config):
 
 
 def comparable(tools):
-    return {tool["name"]: [tool.get(key) for key in FIELDS] for tool in tools}
+    return {tool["name"]: json.dumps([tool.get(key) for key in FIELDS], sort_keys=True) for tool in tools}
 
 
 if __name__ == "__main__":

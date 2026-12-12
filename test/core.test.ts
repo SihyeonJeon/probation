@@ -88,7 +88,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
   });
   try {
     await mcp.connect(transport);
-    assert.deepEqual((await mcp.listTools()).tools.map(item => item.name), ["find", "trial", "decision", "recheck", "evidence"]);
+    assert.deepEqual((await mcp.listTools()).tools.map(item => item.name), ["find", "trial", "decision", "recheck", "evidence", "approved", "call"]);
     const response = await mcp.callTool({ name: "trial", arguments: { candidateId, target, need: "read text" } });
     const initial = JSON.parse((response.content as { text: string }[])[0].text);
     assert.equal(initial.difference.changed[0].name, "read");

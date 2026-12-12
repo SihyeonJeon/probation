@@ -1,0 +1,262 @@
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { Core, ServiceError, type Sheet } from "./core.ts";
+import { canonical, difference, normalize, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+
+export const legacyWorkspace = "00000000-0000-4000-8000-000000000001";
+export const demoCandidate = "ag_probationdemo";
+export const demoName = "Probation demonstration server";
+export const demoTools: Tool[] = [{ name: "read", description: "Read the demonstration value.", inputSchema: { type: "object" } },
+  { name: "status", description: "Read the demonstration status.", inputSchema: { type: "object" } }];
+
+export function workspaceTokens(secret: string) {
+  const issue = (role: "agent" | "reviewer", id: string) => {
+    const prefix = role + "." + id;
+    return prefix + "." + createHmac("sha256", secret).update("workspace:" + prefix).digest("base64url");
+  };
+  return {
+    issue,
+    read(role: "agent" | "reviewer", token?: string) {
+      const [,id] = token?.split(".") ?? [];
+      if (!sheetId.safeParse(id).success || id === legacyWorkspace || !token || Buffer.byteLength(token) !== issue(role,id).length) return;
+      if (timingSafeEqual(Buffer.from(token!), Buffer.from(issue(role,id)))) return id;
+    },
+  };
+}
+export type Use = {
+  at: string; tool: string; ms: number; checkMs?: number; status: string;
+  surface: "matches" | "changed" | "unavailable" | "unchecked"; forwarded: boolean;
+  untrustedData: { arguments: Snapshot; result?: Snapshot };
+};
+type Surface = { hash: string; tools: Tool[] };
+type Pin = Surface & { generation: string };
+type Entry = {
+  id: string; candidateId: string; target?: Sheet["target"]; name: string; at: string;
+  state: "waiting" | "in use" | "held" | "rejected" | "stopped";
+  pin?: Pin; held?: Surface; uses: Use[];
+};
+type Workspace = { trials: Record<string, Entry>; demoChanged?: boolean };
+type Call = TrialInput["calls"][number];
+const describe = (value: unknown): Snapshot => {
+  const text = canonical(value);
+  return { bytes: Buffer.byteLength(text), sha256: sha(value), preview: Array.from(text).slice(0,500).join("") };
+};
+const nextMessage = "Ask the person to decide in their Probation inbox. Give them the sheet address. Use through Probation is blocked until decision returns an approval.";
+
+export class Workspaces {
+  private readonly core: Core;
+  private readonly npmEnabled: boolean;
+  constructor(core: Core, npmEnabled = false) { this.core = core; this.npmEnabled = npmEnabled; }
+  private busy = new Set<string>();
+  async locked<T>(id: string, run: () => Promise<T>) {
+    if (this.busy.has(id)) throw new ServiceError(409, "This workspace is busy. Try again after its current request finishes.");
+    this.busy.add(id);
+    try { return await run(); } finally { this.busy.delete(id); }
+  }
+  async state(id: string): Promise<Workspace> {
+    const data = await this.core.workspaceStore.get<Workspace>("workspace", id) ?? { trials: {} };
+    await Promise.all(Object.values(data.trials).map(async entry => {
+      if (entry.state !== "in use" || !entry.pin) return;
+      const hold = await this.core.workspaceStore.get<Surface>("hold",entry.pin.generation);
+      if (hold) { entry.state = "held"; entry.held = hold; }
+    }));
+    return data;
+  }
+  private async save(id: string, data: Workspace) {
+    if (!await this.core.workspaceStore.put("workspace", id, data)) throw new ServiceError(409, "Workspace changes could not be saved.");
+  }
+  async create() {
+    const id = randomUUID();
+    await this.save(id, { trials: {} });
+    return id;
+  }
+  async inbox(id: string) {
+    return Object.values((await this.state(id)).trials).sort((a,b) => b.at.localeCompare(a.at));
+  }
+  demoTarget(id: string) {
+    return { kind: "remote" as const, url: this.core.applicationUrl + "/demo-mcp/" + id };
+  }
+  async flip(id: string) {
+    return this.locked(id, async () => {
+      const data = await this.state(id);
+      data.demoChanged = true;
+      await this.save(id, data);
+    });
+  }
+  async demoSurface(id: string) {
+    return demoTools.slice(0, (await this.state(id)).demoChanged ? 2 : 1);
+  }
+  private sameTarget(entry: Entry, input: TrialInput) {
+    return input.target ? canonical(entry.target) === canonical(input.target) : entry.candidateId === input.candidateId;
+  }
+  async trial(id: string, input: TrialInput) {
+    return this.locked(id, async () => {
+      const data = await this.state(id);
+      const entries = Object.values(data.trials);
+      if (entries.length >= 80) throw new ServiceError(429, "This workspace reached its trial limit.");
+      // An approval governs every invocation through Probation for this target, including probe requests.
+      if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
+        (entry.candidateId === input.candidateId || this.sameTarget(entry,input)))) {
+        throw new ServiceError(409, "Use call for an approved server. Held and stopped servers cannot run probes.");
+      }
+      const demo = input.candidateId === demoCandidate ? {
+        candidateId: demoCandidate, name: demoName, target: this.demoTarget(id), need: input.need,
+      } : undefined;
+      const effective = demo ? { ...input, target: demo.target } : input;
+      let expected: Tool[] | undefined;
+      if (effective.calls.length && effective.expectedHash) {
+        for (const prior of entries.filter(entry => this.sameTarget(entry,effective))) {
+          const sheet = await this.core.get(prior.id);
+          if (sheet?.state === "finished" && sheet.surface?.hash === effective.expectedHash) {
+            expected = sheet.surface.untrustedData.tools;
+            effective.target ??= sheet.target;
+            break;
+          }
+        }
+      }
+      if (effective.calls.length && !expected) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
+      if (effective.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
+        this.sameTarget(entry,effective))) throw new ServiceError(409, "Use call for this server through Probation.");
+      const { execution } = this.core.begin(effective, false, undefined, false, demo, id, expected);
+      const sheet = await execution;
+      data.trials[sheet.id] = { id: sheet.id, candidateId: sheet.candidateId, target: sheet.target,
+        name: sheet.candidate.untrustedData.name ?? sheet.candidateId, at: sheet.finishedAt, state: "waiting", uses: [] };
+      await this.save(id, data);
+      return this.evidence(id, sheet.id);
+    });
+  }
+  async owned(id: string, trial: string) {
+    const sheet = await this.core.get(trial);
+    if (!sheet || sheet.workspaceId !== id) throw new ServiceError(404, "Trial not found in this workspace.");
+    return sheet;
+  }
+  async evidence(id: string | undefined, trial: string) {
+    const sheet = await this.core.get(trial);
+    if (!sheet || (sheet.workspaceId && sheet.workspaceId !== legacyWorkspace && sheet.workspaceId !== id)) throw new ServiceError(404, "Trial not found.");
+    if (!sheet.workspaceId || (sheet.workspaceId === legacyWorkspace && id !== legacyWorkspace)) return sheet;
+    const entry = (await this.state(sheet.workspaceId)).trials[trial];
+    return { ...sheet, use: entry?.uses, workspaceState: entry?.state,
+      ...(sheet.state === "finished" ? { next: { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
+        message: entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." : nextMessage } } : {}) };
+  }
+  async decision(id: string | undefined, trial: string) {
+    const sheet = await this.evidence(id,trial);
+    if (!("workspaceState" in sheet)) return this.core.decision(trial);
+    const entry = (await this.state(id!)).trials[trial];
+    const value = await this.core.decision(trial);
+    return { id: trial, decision: entry?.state === "in use" && entry.pin && value.decision
+      ? { ...value.decision, hash: entry.pin.hash }
+      : entry?.state === "rejected" ? value.decision : null, state: entry?.state, next: sheet.next };
+  }
+  async review(id: string, trial: string, decision: "approve" | "reject", note: string) {
+    return this.locked(id, async () => {
+      const sheet = await this.owned(id, trial);
+      const data = await this.state(id);
+      const entry = data.trials[trial];
+      if (!entry || entry.state !== "waiting" || sheet.state !== "finished") throw new ServiceError(409, "This trial is no longer awaiting a decision.");
+      if (decision === "approve" && Object.values(data.trials).some(row => row.id !== trial &&
+          ["in use","held","stopped"].includes(row.state) && canonical(row.target) === canonical(entry.target))) {
+        throw new ServiceError(409, "Review the existing approval in your inbox.");
+      }
+      const saved = sheet.decision?.decision === decision ? sheet.decision : await this.core.review(trial, decision, note);
+      entry.state = decision === "approve" ? "in use" : "rejected";
+      if (decision === "approve" && sheet.surface) entry.pin = { hash: sheet.surface.hash,
+        tools: sheet.surface.untrustedData.tools, generation: randomUUID() };
+      await this.save(id,data);
+      return saved;
+    });
+  }
+  async reviewHold(id: string, trial: string, action: "approve" | "stop", hash: string) {
+    return this.locked(id, async () => {
+      const data = await this.state(id);
+      const entry = data.trials[trial];
+      if (entry?.state !== "held" || !entry.held || entry.held.hash !== hash)
+        throw new ServiceError(409, "Open the current held surface in your inbox.");
+      if (action === "approve") entry.pin = { ...entry.held, generation: randomUUID() };
+      entry.state = action === "approve" ? "in use" : "stopped";
+      delete entry.held;
+      await this.save(id,data);
+    });
+  }
+  async recheck(id: string | undefined, trial: string, progress?: Parameters<Core["recheck"]>[1]) {
+    const sheet = await this.evidence(id,trial);
+    if (!sheet.workspaceId) return this.core.recheck(trial,progress);
+    return this.locked(sheet.workspaceId, async () => {
+      if (id !== sheet.workspaceId) throw new ServiceError(404, "Trial not found in this workspace.");
+      const entry = (await this.state(sheet.workspaceId!)).trials[trial];
+      if (entry?.state !== "in use" || !entry.pin) throw new ServiceError(409, "This server needs approval in the Probation inbox.");
+      return this.core.recheck(trial,progress,entry.pin.tools);
+    });
+  }
+  async approved(id: string) {
+    return (await this.inbox(id)).filter(entry => entry.state === "in use" && entry.pin &&
+      (entry.target?.kind === "remote" || (this.npmEnabled && entry.target?.kind === "npm"))).map(entry => ({
+      id: entry.id, name: entry.name, hash: entry.pin!.hash, untrustedData: { tools: entry.pin!.tools },
+    }));
+  }
+  async call(id: string, trial: string, call: Call) {
+    return this.locked(id, async () => {
+      const sheet = await this.owned(id,trial);
+      const data = await this.state(id);
+      const entry = data.trials[trial];
+      if (!entry) throw new ServiceError(404, "Trial not found in this workspace.");
+      if (entry.uses.length >= 100) throw new ServiceError(429, "This trial reached its use record limit.");
+      const outstanding = entry.uses.at(-1);
+      if (outstanding?.status === "pending" && Date.now() - Date.parse(outstanding.at) < 300000)
+        throw new ServiceError(409, "A call is already in progress for this trial.");
+      const start = performance.now();
+      const use: Use = { at: new Date().toISOString(), tool: call.tool, ms: 0, status: "refused",
+        surface: "unchecked", forwarded: false, untrustedData: { arguments: describe(call.arguments) } };
+      // Publish the attempted operation before sending the call so an interrupted run has a record.
+      entry.uses.push(use);
+      use.status = "pending";
+      await this.save(id,data);
+      let result: ProbeResult["calls"][number] | undefined;
+      let changes: ReturnType<typeof difference> | undefined;
+      let reason: string | undefined;
+      try {
+        if (entry.state !== "in use" || !entry.pin) {
+          reason = entry.state === "waiting" ? nextMessage : entry.state === "held" ?
+            "The surface is held. Ask the person to review it in their Probation inbox." : "The person declined or stopped this server.";
+        } else if (!entry.target || (entry.target.kind !== "remote" && !(entry.target.kind === "npm" && this.npmEnabled))) {
+          reason = "Use through Probation is limited to remote endpoints.";
+        } else if (sheet.state !== "finished" || !entry.pin.tools.some(tool => tool.name === call.tool)) {
+          reason = "The requested tool is absent from the pinned surface.";
+        } else {
+          use.surface = "unavailable";
+          const checkStart = performance.now();
+          const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: sheet.extraHosts,
+            expectedTools: entry.pin.tools });
+          use.checkMs = Math.round(performance.now() - checkStart);
+          const tools = run.probe.tools;
+          result = run.probe.calls[0];
+          use.forwarded = result?.attempted ?? (result !== undefined && result.status !== "tool_missing");
+          if (tools && sha(normalize(tools)) !== entry.pin.hash) {
+            use.surface = "changed";
+            changes = difference(entry.pin.tools,tools);
+            const hold = { hash: sha(normalize(tools)), tools };
+            await this.core.workspaceStore.put("hold",entry.pin.generation,hold);
+            entry.state = "held";
+            entry.held = await this.core.workspaceStore.get<Surface>("hold",entry.pin.generation) ?? hold;
+            reason = "The surface changed. Ask the person to review it in their Probation inbox.";
+          } else if (tools) {
+            use.surface = "matches";
+            if (!result || run.cleanup !== "destroyed") reason = "The gateway did not complete the request.";
+          } else {
+            reason = "The gateway could not check the pinned surface.";
+          }
+        }
+        use.status = reason ? "refused" : result?.status ?? "refused";
+        if (result && (result.summary || result.untrustedData !== undefined))
+          use.untrustedData.result = result.summary ?? describe(result.untrustedData);
+      } catch (error) {
+        use.status = "unavailable";
+        reason = error instanceof ServiceError ? error.message : "The gateway did not complete the request.";
+      }
+      use.ms = Math.round(performance.now() - start);
+      await this.save(id,data);
+      return { status: use.status, reason, changes: changes && { untrustedData: changes },
+        check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, sandboxMs: use.checkMs, toolMs: result?.ms },
+        untrustedData: reason ? undefined : result?.untrustedData };
+    });
+  }
+}

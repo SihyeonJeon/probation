@@ -19,20 +19,22 @@ export const target = z.discriminatedUnion("kind", [
     executable: z.string().max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).optional(),
   }),
 ]);
-export const findInput = z.object({ need: z.string().trim().min(2).max(400), limit: z.number().int().min(1).max(6).default(4) });
+export const findInput = z.object({ need: z.string().trim().min(2).max(400), limit: z.number().int().min(1).default(4) });
+export const probeInput = z.object({ tool: z.string().min(1).max(160), arguments: z.record(z.string(), z.unknown()) });
 export const trialInput = z.object({
   candidateId: id, need: z.string().trim().max(400).optional(), target: target.optional(), extraHosts: z.array(host).max(8).default([]),
-  calls: z.array(z.object({ tool: z.string().min(1).max(160), arguments: z.record(z.string(), z.unknown()) })).max(4).default([]),
+  calls: z.array(probeInput).max(4).default([]),
   expectedHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type Target = z.infer<typeof target>;
 export type TrialInput = z.infer<typeof trialInput>;
 export type Tool = { name: string; description?: unknown; inputSchema?: unknown; outputSchema?: unknown; title?: unknown; annotations?: unknown };
 export type Failure = { stage: string; code: string; status?: number };
+export type Snapshot = { bytes: number; sha256: string; preview: string };
 export type ProbeResult = {
   tools?: Tool[];
   failure?: Failure;
-  calls: { tool: string; status: string; ms: number; untrustedData?: unknown }[];
+  calls: { tool: string; status: string; ms: number; untrustedData?: unknown; summary?: Snapshot; attempted?: boolean }[];
   timingsMs: Record<string, number>;
   files?: string[];
   destinations?: string[];

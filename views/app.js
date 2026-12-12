@@ -72,3 +72,10 @@ sheet?.addEventListener("submit", async event => {
     button.disabled = false;
   }
 });
+if (location.pathname === "/inbox" && location.hash.startsWith("#review=")) {
+  const review = location.hash.slice("#review=".length);
+  history.replaceState(null, "", "/inbox");
+  fetch("/inbox/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ review }) })
+    .then(response => { if (response.ok) location.replace("/inbox"); })
+    .catch(() => {});
+}

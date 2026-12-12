@@ -9,7 +9,7 @@ export class RuntimeStore extends FileStore {
   private readonly cache = getCache({ namespace: "probation-v1" });
 
   override async get<T>(kind: Kind, id: string): Promise<T | null> {
-    if (kind !== "recheck") {
+    if (kind !== "recheck" && kind !== "workspace") {
       const local = await super.get<T>(kind, id);
       if (local !== null) return local;
     }
@@ -19,7 +19,7 @@ export class RuntimeStore extends FileStore {
   }
 
   override async put(kind: Kind, id: string, value: unknown) {
-    if (kind === "decision" && await this.get(kind, id)) return false;
+    if ((kind === "decision" || kind === "hold") && await this.get(kind, id)) return false;
     if (!await super.put(kind, id, value)) return false;
     const encoded = gzipSync(JSON.stringify(value)).toString("base64");
     await this.cache.set(kind + "-" + id, encoded, { ttl: lifetime });

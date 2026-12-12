@@ -3,9 +3,10 @@ import { SERVICE_NAME, destinations, difference } from "./model.ts";
 import type { Offer } from "./offer.ts";
 import type { TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
+import type { Use, Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
-type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null };
+type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null; use?: Use[] };
 type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
@@ -123,6 +124,70 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
 
+export async function renderConnect(origin: string, github?: string, credentials?: {agent:string; review:string}, npmEnabled?: boolean) {
+  const config = credentials && JSON.stringify({ mcpServers: {
+    probation: { type: "http", url: origin + "/mcp", headers: { Authorization: "Bearer " + credentials.agent } },
+  } }, null, 2);
+  const content = '<h1 class="sheet">Connect an agent</h1>' +
+    '<p class="how">Create a workspace for your agent. It can trial servers and call those you approve through Probation. You decide in your inbox.</p>' +
+    '<p class="how">Approval governs calls sent through Probation. A matching tool list leaves changes to the server behind it undetected.</p>' +
+    '<p class="how">' + (npmEnabled ? "Each npm call starts a fresh sandbox. A Web Fetch call took about 32 seconds." : "Use through Probation is limited to remote endpoints.") + '</p>' +
+    (credentials ? '<h2>Agent token</h2><p class="s">Copy the token or configuration. This page displays them once.</p><pre class="connect" id="agent-token">' +
+      escape(credentials.agent) + '</pre><h2>MCP client configuration</h2><pre class="connect">' + escape(config) +
+      '</pre><h2>Reviewer link</h2><p class="s">Keep this link to open your inbox from another browser. Anyone with it can decide for this workspace.</p>' +
+      '<pre class="connect"><a id="reviewer-link" href="' + escape(origin + "/inbox#review=" + credentials.review) + '">' +
+      escape(origin + "/inbox#review=" + credentials.review) + '</a></pre><p class="how"><a href="/inbox">Open your inbox</a></p>' :
+      '<form method="post" action="/connect"><button class="primary" type="submit">Create workspace</button></form><p class="how"><a href="/inbox">Open your inbox</a></p>');
+  return template("sheet", { content, github: gitHub(github) });
+}
+
+function changeText(old: Parameters<typeof difference>[0], current: Parameters<typeof difference>[1]) {
+  const diff = difference(old,current);
+  return ([["Added",diff.trialOnly],["Removed",diff.indexedOnly],["Changed",diff.changed.map(tool => tool.name)]] as const)
+    .filter(([,names]) => names.length).map(([label,names]) => " " + label + ": " + names.map(quote).join(", ") + ".").join("");
+}
+
+type Inbox = Awaited<ReturnType<Workspaces["inbox"]>>;
+export async function renderInbox(entries: Inbox | null, github?: string) {
+  const title = '<h1 class="sheet">Probation inbox</h1>';
+  if (!entries) return template("sheet", { github:gitHub(github), content:title +
+    '<p class="s" id="review-open">Open your reviewer link to enter your inbox. You can <a href="/connect">create a workspace</a> to get a link.</p>' });
+  const format = (label:string, selected: Inbox) => {
+    const rows = selected.map(row => {
+      const pinned = row.pin ? quote(row.pin.hash) : "—";
+      const last = row.uses.at(-1);
+      const review = row.state === "held" && row.pin && row.held ?
+        '<div class="sub">' + changeText(row.pin.tools,row.held.tools) + '</div><form class="decision" method="post" action="/inbox/hold">' +
+        '<input type="hidden" name="id" value="' + escape(row.id) + '"><input type="hidden" name="hash" value="' + escape(row.held.hash) +
+        '"><div class="actions"><button class="primary" name="action" value="approve">Approve the new surface</button>' +
+        '<button class="plain" name="action" value="stop">Stop using</button></div></form>' : "";
+      return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a>') +
+        cell("Pinned surface",pinned) + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
+        cell("State",escape(row.state) + review,row.state === "held" ? "differs" : row.state === "in use" ? "agrees" : "") + '</tr>';
+    });
+    return heading(label) + (rows.length ? table(["Trial","Pinned surface","Last gateway check","State"],rows.join("")) :
+      '<p class="s">No trials in this section.</p>');
+  };
+  const content = title + '<p class="how">Open a trial to decide whether your agent can use it through Probation.</p>' +
+    format("Awaiting a decision",entries.filter(row => row.state === "waiting")) +
+    format("Approved servers",entries.filter(row => row.state === "in use" || row.state === "held")) +
+    format("Rejected or stopped",entries.filter(row => row.state === "rejected" || row.state === "stopped")) +
+    (entries.some(row => row.candidateId === "ag_probationdemo") ? '<form method="post" action="/inbox/demo-change"><button class="plain" type="submit">Change the demonstration server</button></form>' : "");
+  return template("sheet",{ content, github:gitHub(github) });
+}
+
+function useTable(items: Use[]) {
+  const snapshot = (value?: Use["untrustedData"]["result"]) => value ?
+    '<span class="sub">' + value.bytes + ' bytes · sha256 ' + quote(value.sha256) + '</span><p class="quoted">' + escape(value.preview) + '</p>' : "—";
+  return heading("Use", "Gateway checks for calls sent through Probation. Arguments and results are shown as data.") +
+    (items.length ? table(["Time","Tool","Surface","Outcome","Duration","Arguments","Result"], [...items].reverse().map(use =>
+      '<tr>' + cell("Time",utc(use.at)) + cell("Tool",quote(use.tool)) +
+      cell("Surface",escape(use.surface),use.surface === "matches" ? "agrees" : use.surface === "changed" ? "differs" : "") +
+      cell("Outcome",escape(use.status === "pending" ? "Pending" : (use.forwarded ? "Forwarded" : "Refused") + " · " + use.status)) +
+      cell("Duration",seconds(use.ms),"num") + cell("Arguments",snapshot(use.untrustedData.arguments)) +
+      cell("Result",snapshot(use.untrustedData.result)) + '</tr>').join(""),"Duration") : '<p class="s">No calls through Probation yet.</p>');
+}
+
 export async function renderSurvey(github?: string) {
   const report = await survey();
   if (!report) return null;
@@ -236,21 +301,26 @@ function running(sheet: Extract<DisplaySheet,{state:"running"}>) {
 function recheckLine(pinned: Sheet, result?: Recheck | null) {
   if (!result) return "";
   const { trial, state } = result;
+  const hosts = result.behavior?.hosts;
+  const behavior = result.behavior ? '<p class="how">Hosts: ' + (hosts ?
+    (hosts.added.length ? "New hosts: " + hosts.added.map(quote).join(", ") + ". " : "") +
+    (hosts.removed.length ? "Hosts absent this time: " + hosts.removed.map(quote).join(", ") + "." : "") +
+    (!hosts.added.length && !hosts.removed.length ? "The same hosts were contacted." : "")
+    : "A host comparison was unavailable.") + '</p>' +
+    '<p class="how">Probes: ' + result.behavior.probes.map(probe => quote(probe.tool) + " " +
+      escape(probe.before) + " before and " + escape(probe.after) + " on recheck.").join(" ") + '</p>' : "";
   if (state === "unavailable" || !trial.surface) {
     return '<p class="how"><span class="differs">Recheck did not finish.</span> ' +
-      escape(trial.failure ? failureSentence(trial.failure, trial.untrustedData?.diagnostic) : "The server did not return a tool surface.") + "</p>";
+      escape(trial.failure ? failureSentence(trial.failure, trial.untrustedData?.diagnostic) : "The server did not return a tool surface.") + "</p>" + behavior;
   }
   const timing = "Rechecked on " + utc(trial.finishedAt) + " in " + seconds(trial.timeline.elapsedMs) + ".";
   const updated = trial.surface.untrustedData.tools;
   if (state === "matches") {
     return '<p class="how"><span class="agrees">Still matches.</span> ' + timing +
-      " The sandbox offered the same " + updated.length + (updated.length === 1 ? " tool" : " tools") + " as the pinned surface.</p>";
+      " The sandbox offered the same " + updated.length + (updated.length === 1 ? " tool" : " tools") + " as the pinned surface.</p>" + behavior;
   }
-  const diff = difference(pinned.surface?.untrustedData.tools ?? [], updated);
-  const clauses = [["Added", diff.trialOnly], ["Removed", diff.indexedOnly], ["Changed", diff.changed.map(tool => tool.name)]] as const;
-  const changes = clauses.filter(([, names]) => names.length).map(([label, names]) =>
-    " " + label + ": " + names.map(quote).join(", ") + ".").join("");
-  return '<p class="how"><span class="differs">Changed since approval.</span> ' + timing + changes + "</p>";
+  return '<p class="how"><span class="differs">Changed since approval.</span> ' + timing +
+    changeText(result.approvedTools ?? pinned.surface?.untrustedData.tools ?? [],updated) + "</p>" + behavior;
 }
 
 function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewDisplay) {
@@ -266,7 +336,8 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewD
   }
   if (view.recorded) return '<p class="s">This is a recorded run' + (view.agentStarted ? ' started by an agent over MCP' : '') +
     '. Start a trial from <a href="/">the home page</a> to decide one yourself.</p>';
-  if (!view.canReview) return '<p class="s">The person who started this trial decides it.</p>';
+  if (!view.canReview) return '<p class="s">' + (sheet.workspaceId ?
+    'The person decides in their <a href="/inbox">Probation inbox</a>.' : 'The person who started this trial decides it.') + '</p>';
   return '<form class="decision" method="post" action="/api/trials/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
     (sheet.surface && !sheet.failure && sheet.cleanup === "destroyed" ?
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
@@ -380,6 +451,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +
     decision(sheet, view) +
+    (view.use ? useTable(view.use) : "") +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +
