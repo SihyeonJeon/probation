@@ -314,7 +314,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   if (sheet.failure) timeline.push(stageRow(summary(sheet).text, Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
   if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.stages.findLast(stage => stage.name === "destroyed")?.ms ?? sheet.timeline.sandboxMs));
   const receipt = sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
-    (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : "signature not verified by Wellknown") +
+    (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : sheet.receipt.state === "verification_timeout"
+      ? "Signed. Wellknown did not answer the verification request within 30 s." : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +

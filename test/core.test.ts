@@ -14,6 +14,7 @@ import { IndexClient } from "../src/index-client.ts";
 import { difference, normalize, sha, trialInput } from "../src/model.ts";
 import type { Sandbox } from "../src/sandbox.ts";
 import { FileStore } from "../src/store.ts";
+import { sheetFragment } from "../src/ui.ts";
 
 const candidateId = "ag_example1234";
 const remote = "https://example.com/mcp";
@@ -192,6 +193,58 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("receipt verification retries after cleanup and retains the attempt outcomes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-receipt-test-"));
+  const { privateKey } = generateKeyPairSync("ed25519");
+  let cleaned = false;
+  const sandbox: Sandbox = {
+    name: "Test sandbox",
+    async run() {
+      cleaned = true;
+      return { cleanup: "destroyed", ms: 5, networkMethod: "Test data.",
+        probe: { tools: [current], calls: [], timingsMs: {} } };
+    },
+  };
+  const index = new IndexClient({ http: indexHttp });
+  const request = index.request.bind(index);
+  const replies: (boolean | "timeout")[] = [];
+  index.request = async (path, payload, options) => {
+    if (path !== "/receipts/verify") return request(path, payload, options);
+    assert.ok(cleaned);
+    assert.deepEqual(options, { authorized: false, deadline: 30_000 });
+    const reply = replies.shift();
+    assert.notEqual(reply, undefined);
+    return reply === "timeout" ? { reason: "timeout", elapsedMs: 30_000 } :
+      { status: 200, elapsedMs: 40, value: { hash: sha((payload as { body: unknown }).body), requester: { verified: reply } } };
+  };
+  const core = new Core({ index, sandbox, store: new FileStore(dir), publicUrl: "https://trial.example.com",
+    extraHosts: new Set(), receiptKey: privateKey });
+  const input = trialInput.parse({ candidateId, target });
+  try {
+    replies.push("timeout", true);
+    const recovered = await core.run(input);
+    assert.equal(recovered.receipt.state, "verified");
+    assert.equal(recovered.receipt.verificationStatus, 200);
+    assert.deepEqual(recovered.receipt.verificationAttempts, [
+      { status: null, elapsedMs: 30_000, reason: "timeout" }, { status: 200, elapsedMs: 40, reason: null },
+    ]);
+    assert.equal(recovered.timeline.sandboxMs, 5);
+    cleaned = false;
+    replies.push("timeout", "timeout");
+    const timedOut = await core.run(input);
+    assert.equal(timedOut.receipt.state, "verification_timeout");
+    assert.equal(timedOut.receipt.verificationStatus, null);
+    assert.match(sheetFragment({ ...timedOut, decision: null }), /Signed\. Wellknown did not answer the verification request within 30 s\./);
+    cleaned = false;
+    replies.push(false);
+    const rejected = await core.run(input);
+    assert.equal(rejected.receipt.state, "unverified");
+    assert.equal(rejected.receipt.verificationAttempts?.length, 1);
+    assert.match(sheetFragment({ ...rejected, decision: null }), /signature not verified by Wellknown/);
+    assert.deepEqual(replies, []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("index deadlines distinguish a timeout from an empty search result", async () => {

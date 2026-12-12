@@ -42,6 +42,7 @@ export class IndexClient {
       const started = performance.now();
       const elapsedMs = () => Math.round(performance.now() - started);
       const signal = AbortSignal.timeout(options.deadline ?? this.deadline);
+      let status: number | undefined;
       try {
         const response = await this.http(this.base + path, {
           method: body === undefined ? "GET" : "POST", redirect: "error", signal,
@@ -51,6 +52,7 @@ export class IndexClient {
           },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
+        status = response.status;
         const value = await response.json() as Json;
         const result = { status: response.status, value, elapsedMs: elapsedMs() };
         if (cacheable && response.ok) {
@@ -59,7 +61,7 @@ export class IndexClient {
         }
         return result;
       } catch {
-        return { reason: signal.aborted ? "timeout" : "unavailable", elapsedMs: elapsedMs() };
+        return { status, reason: signal.aborted ? "timeout" : "unavailable", elapsedMs: elapsedMs() };
       }
     };
     if (!cacheable) return execute();

@@ -203,8 +203,11 @@ export class Core {
     return { ...evidence, receipt: await this.receipt(evidence) };
   }
   private async receipt(evidence: {id: string; candidateId: string; startedAt: string; finishedAt: string;
-    need?: string; surface: { hash: string } | null; failure: unknown}) {
+    need?: string; surface: { hash: string } | null; failure: unknown; cleanup: RunResult["cleanup"]}) {
     if (!this.options.receiptKey) return { state: "key_unavailable" as const, stored: false };
+    if (evidence.cleanup === "failed" || evidence.cleanup === "unknown") {
+      return { state: "cleanup_unconfirmed" as const, stored: false };
+    }
     const body = {
       version: "1", nonce: evidence.id,
       task: { description: "MCP tool trial", inputHash: sha(evidence.need ?? ""), outputHash: sha(evidence) },
@@ -216,13 +219,24 @@ export class Core {
     const hash = sha(body);
     const requesterSignature = sign(null, Buffer.from(hash, "ascii"), this.options.receiptKey).toString("base64url");
     const payload = { body, requesterSignature };
-    const verification = await this.options.index.request("/receipts/verify", payload, { authorized: false });
+    const verificationStarted = performance.now();
+    const requestVerification = () => this.options.index.request("/receipts/verify", payload, { authorized: false, deadline: 30_000 });
+    const attempts = [await requestVerification()];
+    const first = attempts[0];
+    if (first.reason || first.status === 408 || first.status === 429 || (first.status ?? 0) >= 500) {
+      attempts.push(await requestVerification());
+    }
+    const verification = attempts.at(-1)!;
+    const verificationElapsedMs = Math.round(performance.now() - verificationStarted);
     const verified = verification.status === 200 && verification.value?.hash === hash &&
       verification.value?.requester?.verified === true;
     const submission = this.options.submitReceipts && verified
       ? await this.options.index.request("/receipts", payload) : undefined;
-    return { state: verified ? "verified" as const : "unverified" as const, hash, signed: payload,
+    const state = verified ? "verified" : verification.reason === "timeout" ? "verification_timeout" : "unverified";
+    return { state, hash, signed: payload,
       stored: submission?.status === 200, verificationStatus: verification.status ?? null,
+      verificationElapsedMs,
+      verificationAttempts: attempts.map(attempt => ({ status: attempt.status ?? null, elapsedMs: attempt.elapsedMs, reason: attempt.reason ?? null })),
       submissionStatus: submission?.status ?? null, receiptId: submission?.value?.id ?? null,
       method: "Ed25519 signature over the ASCII hex SHA-256 of the canonical receipt. Wellknown checks the named requester's published key." };
   }
