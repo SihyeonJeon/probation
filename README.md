@@ -72,6 +72,6 @@ The built-in presets fetch `example.com` and request a one-day Seoul forecast. T
 
 Use Node.js 24 or later, Fluid Compute, and a plan that supports ten-minute cron schedules. Provide the Sandcovery key, access tokens, shared offer secret, and cron secret. Attach a private Blob store for live evidence retention.
 
-The browser streams progress and saves evidence within the trial request. Without Blob, a Vercel deployment uses a temporary file store and the regional Runtime Cache for live sheet and decision reads. The cache is temporary. The three bundled runs and the Web Fetch recheck are read-only and available independently of live storage. [Vercel Runtime Cache](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)
+The browser streams progress and saves evidence within the trial request. Without Blob, a Vercel deployment uses a temporary file store and the regional Runtime Cache for live sheet and decision reads. The cache is temporary. The bundled runs and their saved rechecks are read-only and available independently of live storage. [Vercel Runtime Cache](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)
 
 [MIT license](LICENSE). Guest runtimes are downloaded under their respective licenses.

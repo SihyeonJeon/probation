@@ -6,6 +6,8 @@ import { sheetId } from "./model.ts";
 export type Kind = "sheet" | "decision" | "recheck";
 export interface EvidenceStore {
   archived?(id: string): boolean;
+  recordedByAgent?(id: string): boolean;
+  recordedRows?(): readonly string[];
   get<T>(kind: Kind, id: string): Promise<T | null>;
   put(kind: Kind, id: string, value: unknown): Promise<boolean>;
   recent<T>(limit?: number): Promise<NonNullable<T>[]>;

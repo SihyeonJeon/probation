@@ -259,7 +259,8 @@ export function handler(core: Core, settings: Settings) {
           if (sheet.state === "running") response.setHeader("Refresh", "2");
           const recheck = sheet.state === "finished" && sheet.decision?.decision === "approve"
             ? await core.getRecheck(id) : null;
-          return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck }));
+          return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck,
+            agentStarted: core.recordedByAgent(id) }));
         }
       }
       throw new ServiceError(404, "Page not found.");

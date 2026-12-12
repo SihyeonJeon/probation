@@ -31,6 +31,7 @@ export class Core {
   private readonly running = new Map<string, Pending>();
   constructor(options: Options) { this.options = options; }
   archived(id: string) { return this.options.store.archived?.(id) ?? false; }
+  recordedByAgent(id: string) { return this.options.store.recordedByAgent?.(id) ?? false; }
   find(need: string, limit: number, update?: (data: FindResult) => void) { return this.options.index.find(need, limit, update); }
   async list() {
     const sheets = (await this.options.store.recent<Sheet>(250)).sort((a,b) =>
@@ -42,7 +43,8 @@ export class Core {
       }
     }
     const visible = sheets.filter(sheet => sheet.cleanup !== "not_created" && sheet.timeline.sandboxMs > 0);
-    const recorded = visible.filter(sheet => this.archived(sheet.id));
+    const byId = new Map(visible.map(sheet => [sheet.id, sheet]));
+    const recorded = (this.options.store.recordedRows?.() ?? []).flatMap(id => byId.get(id) ?? []);
     return [...visible.filter(sheet => !this.archived(sheet.id)).slice(0, 8 - recorded.length), ...recorded].map(sheet =>
       sheet.candidate.untrustedData.name || !declared.has(sheet.candidateId) ? sheet : {
         ...sheet, candidate: { untrustedData: declared.get(sheet.candidateId)! },

@@ -5,7 +5,7 @@ import type { TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
-type ReviewDisplay = { canReview?: boolean; recorded?: boolean; recheck?: Recheck | null };
+type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null };
 const name = SERVICE_NAME[0].toUpperCase() + SERVICE_NAME.slice(1);
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g,
   symbol => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[symbol]!);
@@ -203,7 +203,8 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewD
       (view.canReview && value.decision === "approve" ? '<form data-recheck method="post" action="/api/trials/' + attr(sheet.id) +
         '/recheck?stream=1"><button class="plain" type="submit">Recheck now</button></form>' : "");
   }
-  if (view.recorded) return '<p class="s">This is a recorded run. Start a trial from <a href="/">the home page</a> to decide one yourself.</p>';
+  if (view.recorded) return '<p class="s">This is a recorded run' + (view.agentStarted ? ' started by an agent over MCP' : '') +
+    '. Start a trial from <a href="/">the home page</a> to decide one yourself.</p>';
   if (!view.canReview) return '<p class="s">The person who started this trial decides it.</p>';
   return '<form class="decision" method="post" action="/api/trials/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
     (sheet.surface && !sheet.failure && sheet.cleanup === "destroyed" ?

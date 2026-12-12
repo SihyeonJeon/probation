@@ -12,13 +12,13 @@ if (!name || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(name) ||
 }
 const git = (args, encoding) => execFileSync("git", args, { cwd, encoding, maxBuffer: 8 * 1024 * 1024 });
 const commit = git(["rev-parse", "HEAD"], "utf8").trim();
-const required = new Set(["package.json", "package-lock.json", "tsconfig.json", "vercel.json", "README.md", "LICENSE", "records/evidence.json"]);
+const required = new Set(["package.json", "package-lock.json", "tsconfig.json", "vercel.json", "README.md", "LICENSE", "records/evidence.json", "records/demo-index.json"]);
 const runtime = /^(?:api|src|guest|views)\/[a-zA-Z0-9_./-]+\.(?:ts|js|py|html|css|sh)$/;
 const listing = git(["ls-tree", "-rz", "--full-tree", commit], "utf8").split("\0").filter(Boolean);
 const files = [];
 for (const entry of listing) {
   const [meta, file] = entry.split("\t");
-  if (!required.has(file) && !runtime.test(file) && file !== "guest/init") continue;
+  if (!required.has(file) && !runtime.test(file) && !/^records\/[a-f0-9-]+(?:\.recheck)?\.json$/.test(file) && file !== "guest/init") continue;
   if (!/^100[67]\d\d blob [0-9a-f]+$/.test(meta)) throw new Error("Only ordinary committed files can be deployed.");
   const data = git(["show", commit + ":" + file]);
   files.push({ file, data: data.toString("base64"), encoding: "base64" });

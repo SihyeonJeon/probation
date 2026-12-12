@@ -1,0 +1,13 @@
+{
+  "records": [
+    { "id": "e7297f11-022b-493f-a7d7-264b9396c9c8", "hasRecheck": true },
+    { "id": "54ff46aa-93ff-4946-ad0f-51cbe196c32a", "agentStarted": true },
+    { "id": "8dc55c87-b16b-4736-9063-165605122e48", "agentStarted": true }
+  ],
+  "recent": [
+    "e7297f11-022b-493f-a7d7-264b9396c9c8",
+    "54ff46aa-93ff-4946-ad0f-51cbe196c32a",
+    "4ada3357-c65d-4754-9f12-c86d93f09eb4",
+    "7d8d5b55-fe7f-48f0-ae68-747941e3fba5"
+  ]
+}
