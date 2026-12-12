@@ -45,8 +45,9 @@ async function template(path: string, values: Record<string,string>) {
 export function stylesheet() { return load("styles.css"); }
 export function browserScript() { return load("app.js"); }
 const heading = (title: string, how?: string) => "<h2>" + title + "</h2>\n" + (how ? '<p class="how">' + escape(how) + "</p>\n" : "");
-const cell = (label: string, value: string, css?: string) =>
-  '<td data-label="' + label + '"' + (css ? ' class="' + css + '"' : "") + ">" + value + "</td>";
+const cell = (label: string, value: string, css?: string, title?: string) =>
+  '<td data-label="' + label + '"' + (css ? ' class="' + css + '"' : "") +
+  (title ? ' title="' + escape(title) + '"' : "") + ">" + value + "</td>";
 function table(labels: string[], body: string, numeric?: string | string[], css = "") {
   const numericLabels = [numeric].flat();
   return '<table class="stack' + (css ? " " + css : "") + '"><thead><tr>'  + labels.map(label =>
@@ -188,22 +189,35 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
 
 function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) {
   const snapshot = (value?: Use["untrustedData"]["result"]) => value ?
-    '<span class="sub">' + value.bytes + ' bytes · sha256 ' + quote(value.sha256) + '</span><p class="quoted">' + escape(value.preview) + '</p>' : "—";
+    '<p class="quoted">' + escape(value.preview) + '</p><span class="sub">' + value.bytes +
+    ' bytes · sha256 <span title="' + escape(value.sha256) + '">' + escape(hashShort(value.sha256)) + '</span></span>' : "";
   const form = tools?.length ?
     '<p class="s">Send one call the way your agent would. The tool list is checked against your approval first.</p>' +
-    '<form class="decision" method="post" action="/t/' + attr(id) + '/call"><select name="tool" aria-label="Tool">' +
+    '<form class="decision use-form" method="post" action="/t/' + attr(id) + '/call"><select name="tool" aria-label="Tool">' +
     tools.map(tool => '<option value="' + escape(tool.name) + '">' + escape(tool.name) + '</option>').join("") +
     '</select><textarea name="arguments" aria-label="Arguments">{}</textarea>' +
     '<button class="plain" type="submit">Call through Probation</button></form>' : "";
-  return '<section aria-labelledby="use"><h2 id="use">Use</h2><p class="how">' + gateScope + '</p>' + form +
-    (items.length ? table(["Time","Tool","Surface","Checked in","Outcome","Duration","Arguments","Result"], [...items].reverse().map(use =>
-      '<tr>' + cell("Time",utc(use.at)) + cell("Tool",quote(use.tool)) +
-      cell("Surface",escape(use.surface),use.surface === "matches" ? "agrees" : use.surface === "changed" ? "differs" : "") +
-      cell("Checked in",use.location === "service" ? "Probation" : use.location === "sandbox" ? "Sandbox" : "—") +
-      cell("Outcome",escape(use.status === "pending" ? "Pending" : (use.forwarded ? "Forwarded" : "Refused") + " · " + use.status)) +
+  const sharedDate = items.length && items.every(use => use.at.slice(0,10) === items[0].at.slice(0,10))
+    ? items[0].at.slice(0,10) : undefined;
+  const rows = [...items].reverse().map(use => {
+    const surface = use.refusal === "held" ? "held" : use.surface;
+    const outcome = use.status === "pending" ? "Pending" : use.forwarded ? "Forwarded" : "Refused";
+    const detail = use.forwarded ? (/^(?:tool|rpc)_error(?:_output_omitted)?$/.test(use.status) ? "tool returned an error" : "") :
+      surface === "changed" ? "surface changed" : use.refusal ?? (surface === "unavailable" ? "surface check unavailable" : "");
+    const location = use.location === "service" ? "checked by Probation" : use.location === "sandbox" ? "checked in a sandbox" : "";
+    const note = [detail,location].filter(Boolean).join(" · ");
+    const date = sharedDate ? "" : '<span class="sub">' + escape(use.at.slice(0,10)) + "</span>";
+    return '<tr>' + cell("Time",escape(use.at.slice(11,19)) + " UTC" + date,"mono",use.at) +
+      cell("Tool",escape(use.tool),"mono") +
+      cell("Surface",escape(surface),surface === "matches" ? "agrees" : surface === "changed" || surface === "held" ? "differs" : "") +
+      cell("Outcome",outcome + (note ? '<span class="sub">' + escape(note) + '</span>' : "")) +
       cell("Duration",seconds(use.ms),"num") + cell("Arguments",snapshot(use.untrustedData.arguments)) +
-      cell("Result",snapshot(use.untrustedData.result)) + '</tr>').join(""),"Duration") : '<p class="s">No calls through Probation yet.</p>') +
-    '</section>';
+      cell("Result",use.forwarded ? snapshot(use.untrustedData.result) : "") + '</tr>';
+  });
+  const date = sharedDate ? '<p class="s">' + escape(sharedDate) + ' UTC</p>' : "";
+  const body = items.length ? date + table(["Time","Tool","Surface","Outcome","Duration","Arguments","Result"],rows.join(""),"Duration","use-table")
+    : '<p class="s">No calls through Probation yet.</p>';
+  return '<section aria-labelledby="use"><h2 id="use">Use</h2><p class="how">' + gateScope + '</p>' + form + body + '</section>';
 }
 
 export async function renderSurvey(github?: string) {

@@ -152,6 +152,10 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(heldUse.source,"review_page");
     assert.equal(heldUse.forwarded,false);
     assert.equal(heldUse.surface,"unchecked");
+    assert.equal(heldUse.refusal,"held");
+    const heldSheet = await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text();
+    assert.match(heldSheet,/<td data-label="Surface" class="differs">held<\/td>/);
+    assert.match(heldSheet,/<td data-label="Outcome">Refused<span class="sub">held<\/span><\/td>/);
     assert.equal(forwarded,count);
     const inboxResponse=await fetch(base+"/inbox",{headers:{cookie:a.cookie}});
     assert.equal(inboxResponse.headers.get("referrer-policy"),"same-origin");

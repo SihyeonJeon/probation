@@ -28,6 +28,7 @@ export function workspaceTokens(secret: string) {
 export type Use = {
   at: string; tool: string; ms: number; checkMs?: number; status: string;
   source?: "review_page";
+  refusal?: "held" | "not approved" | "stopped";
   location?: "service" | "sandbox";
   surface: "matches" | "changed" | "unavailable" | "unchecked"; forwarded: boolean;
   untrustedData: { arguments: Snapshot; result?: Snapshot };
@@ -265,6 +266,7 @@ export class Workspaces {
       let reason: string | undefined;
       try {
         if (entry.state !== "in use" || !entry.pin) {
+          use.refusal = entry.state === "held" ? "held" : entry.state === "stopped" ? "stopped" : "not approved";
           reason = entry.state === "waiting" ? nextMessage : entry.state === "held" ?
             "The surface is held. Ask the person to review it in their Probation inbox." : "The person declined or stopped this server.";
         } else if (!entry.target || !this.supports(entry.target)) {
