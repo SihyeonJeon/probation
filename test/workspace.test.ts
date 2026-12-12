@@ -281,8 +281,11 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
   const sandbox: Sandbox = {name:"Fixture",async run(input) {
     requests.push(input);
     const status = input.extraHosts.includes(gateway) ? "ok" : "tool_error";
+    const changed = input.extraHosts.includes(other);
     const refused = [gateway,other].find(host => !input.extraHosts.includes(host))!;
-    return {probe:{tools:[tool],calls:input.calls.map(call=>({tool:call.tool,status,ms:1,attempted:true})),
+    return {probe:{tools:changed ? [{...tool,name:"renamed"}] : [tool],
+      ...(changed ? {failure:{stage:"probe",code:"surface_mismatch"}} : {}),
+      calls:changed ? [] : input.calls.map(call=>({tool:call.tool,status,ms:1,attempted:true})),
       timingsMs:{},refusedHosts:{items:[{host:refused,stage:"initialize"}],truncated:false}},
       ms:1,cleanup:"destroyed",networkMethod:"Fixture."};
   }};
@@ -304,7 +307,7 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
     const listing = await (await run(a.agent,input)).json();
     const probe = {tool:"read",arguments:{query:"example"}};
     const trial = await (await run(a.agent,{...input,expectedHash:listing.surface.hash,calls:[probe]})).json();
-    assert.match(trial.next.message,/The person can allow them from the sheet/);
+    assert.match(trial.next.message,/The person can allow it from the sheet/);
     const path = "/t/"+trial.id+"/allow-hosts";
     const startCount = requests.length;
     assert.equal((await post(path,{Authorization:"Bearer "+a.agent})).status,401);
@@ -329,10 +332,19 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
     assert.deepEqual(requests.at(-1)?.extraHosts,[]);
     assert.equal((await post(sheetPath+"/decision",{Cookie:a.cookie},{decision:"approve"})).status,303);
 
-    assert.equal((await post(sheetPath+"/allow-hosts",{Cookie:a.cookie})).status,303);
+    const secondGrant = await post(sheetPath+"/allow-hosts",{Cookie:a.cookie});
+    assert.equal(secondGrant.status,303);
     assert.deepEqual(requests.at(-1)?.extraHosts,[other]);
+    const withheld = await (await fetch(url+secondGrant.headers.get("location")+".json",{headers:{Cookie:a.cookie}})).json();
     const workspaces = new Workspaces(core,true);
     const id = a.agent.split(".")[1];
+    const handoff = await workspaces.evidence(id,withheld.id);
+    assert.ok("next" in handoff);
+    assert.match(handoff.next?.message??"",/expectedHash set to the new surface hash/);
+    const inbox = await (await fetch(url+"/inbox",{headers:{Cookie:a.cookie}})).text();
+    for (const label of ["listing only","probe failed","probe succeeded","probe not sent"]) {
+      assert.match(inbox,new RegExp('<span class="facts">npm package · [0-9]{2}:[0-9]{2} UTC · '+label+'<'));
+    }
     const decision = await workspaces.decision(id,rerun.id);
     assert.deepEqual(decision.decision?.extraHosts,[gateway]);
     assert.equal((await workspaces.call(id,rerun.id,probe)).check.forwarded,true);

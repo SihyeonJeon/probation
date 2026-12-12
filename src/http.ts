@@ -107,7 +107,10 @@ async function mcp(core: Core, workspaces: Workspaces, request: IncomingMessage,
     input => guard(() => workspaces.decision(workspace, input.id)));
   server.registerTool("recheck", { description: "Compare a fresh sandbox tool list with a pinned approval.", inputSchema: z.object({ id: sheetId }) },
     input => guard(() => workspaces.recheck(workspace, input.id), true));
-  server.registerTool("evidence", { description: "Read a trial's evidence sheet.", inputSchema: z.object({ id: sheetId }) },
+  server.registerTool("evidence", { description: "Read a trial's evidence sheet.", inputSchema: z.object({
+    id: z.uuid({ error: issue => candidateId.safeParse(issue.input).success
+      ? "evidence takes a trial id, the id at the end of a sheet address. A candidate id starts a trial instead." : undefined }),
+  }) },
     input => guard(async () => agentTrial(await workspaces.evidence(workspace, input.id))));
   server.registerTool("approved", { description: "List the servers this workspace may use now.", inputSchema: z.object({}) },
     () => guard(() => workspaces.approved(workspace!), true));

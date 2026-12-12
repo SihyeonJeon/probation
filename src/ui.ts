@@ -3,7 +3,7 @@ import { SERVICE_NAME, destinations, difference, noDecisionMessage, probeSucceed
 import type { Offer } from "./offer.ts";
 import type { Snapshot, TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
-import { hostsForReview, type Use, type Workspaces } from "./workspace.ts";
+import { hostGrantChangedSurface, hostsForReview, type Use, type Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
@@ -180,7 +180,8 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
         '<input type="hidden" name="id" value="' + escape(row.id) + '"><input type="hidden" name="hash" value="' + escape(row.held.hash) +
         '"><div class="actions"><button class="primary" name="action" value="approve">Approve the new surface</button>' +
         '<button class="plain" name="action" value="stop">Stop using</button></div></form>' : "";
-      return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a>') +
+      return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a><br><span class="facts">' +
+        escape(status(row) + " · " + row.startedAt.slice(11,16) + " UTC · " + row.probeStatus) + '</span>') +
         pinned + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
         cell("State",escape(row.hasSurface ? row.state : row.failure ? failureSentence(row.failure,row.diagnostic) : "No tool surface returned.") + review,
           !row.hasSurface || row.state === "held" ? "differs" : row.state === "in use" ? "agrees" : "") + '</tr>';
@@ -391,6 +392,10 @@ function recheckLine(pinned: Sheet, result?: Recheck | null) {
     changeText(result.approvedTools ?? pinned.surface?.untrustedData.tools ?? [],updated) + "</p>" + behavior;
 }
 
+function canApproveSheet(sheet: Sheet) {
+  return !!sheet.surface && !sheet.failure && sheet.cleanup === "destroyed";
+}
+
 function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewDisplay) {
   if (!sheet.surface) return '<p class="s">' + noDecisionMessage + '</p>';
   const value: Decision | null = sheet.decision;
@@ -407,17 +412,20 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewD
   if (!view.canReview) return '<p class="s">' + (sheet.workspaceId ?
     'The person decides in their <a href="/inbox">Probation inbox</a>.' : 'The person who started this trial decides it.') + '</p>';
   return '<form class="decision" method="post" action="/api/trials/' + attr(sheet.id) + '/decision"><textarea name="note" aria-label="Note for the record" placeholder="Note for the record"></textarea><div class="actions">' +
-    (sheet.surface && !sheet.failure && sheet.cleanup === "destroyed" ?
+    (canApproveSheet(sheet) ?
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
     '<button class="plain" type="submit" name="decision" value="reject">Reject</button></div></form>';
 }
 function hostReview(sheet: Sheet, view: ReviewDisplay) {
   const hosts = view.canReview && !view.recorded ? hostsForReview(sheet) : [];
   if (!hosts.length) return "";
+  const single = hosts.length === 1;
   return '<form class="decision" method="post" action="/t/' + attr(sheet.id) + '/allow-hosts">' +
     '<p class="s">This server tried to reach ' + hosts.map(quote).join(", ") +
-    '. Allowing them lets it send anything it holds in the sandbox to those hosts. The trial runs again with the same probe calls.</p>' +
-    '<div class="actions"><button class="primary" type="submit">Allow these hosts and run again</button></div></form>';
+    (single ? ". Allowing that host lets the server send anything it holds in the sandbox there."
+      : ". Allowing those hosts lets the server send anything it holds in the sandbox to them.") +
+    ' The trial runs again with the same probe calls.</p><div class="actions"><button class="primary" type="submit">' +
+    (single ? "Allow this host and run again" : "Allow these hosts and run again") + '</button></div></form>';
 }
 export async function renderTrialStart(offer: Offer, token: string, calls: TrialInput["calls"], github?: string) {
   const pending = { id: "", state: "running" as const, name: offer.name, candidateId: offer.candidateId,
@@ -479,6 +487,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   }
   if (fetch && !fetch.status.endsWith("_output_omitted")) finding("The probe call succeeded.", quote(fetch.tool) + " returned the page in " + seconds(fetch.ms) + ".");
   if (failed && sheet.network.refused?.items.length) finding("A probe call failed after a refused connection.", "", "differs");
+  if (hostGrantChangedSurface(sheet)) finding("The tool list changed once the host was allowed, so the earlier probe call was not sent.", "", "differs");
   const refused = sheet.network.refused;
   const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
   for (const event of refused?.items ?? []) {
@@ -573,8 +582,12 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : sheet.receipt.state === "verification_timeout"
       ? "Signed. Wellknown did not answer the verification request within 30 s." : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
+  const needsProbe = sheet.workspaceId && !sheet.decision && !view.recorded && !canApproveSheet(sheet) &&
+    !sheet.calls.items.some(call => probeSucceeded(call.status));
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
-    '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +
+    '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">' + (needsProbe
+      ? "Approval needs a trial with a probe call. Ask your agent to run the trial again."
+      : "Approving pins this tool surface. A later recheck reports any change to it.") + '</p>' : "") +
     decision(sheet, view) + hostReview(sheet, view) +
     (view.use ? useTable(sheet.id, view.use, view.callTools) : "") +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +

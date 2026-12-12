@@ -37,10 +37,10 @@ type Surface = { hash: string; tools: Tool[] };
 type Pin = Surface & { generation: string; extraHosts?: string[] };
 type HostGrant = { hosts: string[] };
 type Entry = {
-  id: string; candidateId: string; target?: Sheet["target"]; name: string; at: string;
+  id: string; candidateId: string; target?: Sheet["target"]; name: string; at: string; startedAt: string;
   state: "waiting" | "in use" | "held" | "rejected" | "stopped";
   pin?: Pin; held?: Surface; uses: Use[];
-  hasSurface: boolean; probed: boolean; failure: Sheet["failure"]; diagnostic?: string;
+  hasSurface: boolean; probed: boolean; probeStatus: string; failure: Sheet["failure"]; diagnostic?: string;
 };
 type Transition = { pin: Pin } | { stopped: true };
 const trialLimit = 80;
@@ -61,14 +61,18 @@ export function hostsForReview(sheet: Pick<Sheet, "calls" | "network"> & Partial
   return [...new Set(sheet.network.refused?.items.map(item => item.host).filter(name => host.safeParse(name).success))].slice(0,8);
 }
 const hostNames = (hosts: string[]) => hosts.map(host => JSON.stringify(host)).join(", ");
+export function hostGrantChangedSurface(sheet: Pick<Sheet,"reviewerHosts"|"failure">) {
+  return !!sheet.reviewerHosts?.length && sheet.failure?.code === "surface_mismatch";
+}
+const changedHostProbeMessage = "The tool list changed once the host was allowed, so the probe call was not sent. Run the trial again with expectedHash set to the new surface hash and probe calls that use the new tool names.";
 export function failedProbeMessage(sheet: Pick<Sheet, "calls" | "network"> & Partial<Sheet>) {
   if (!sheet.calls.items.some(call => !probeSucceeded(call.status))) return;
   const hosts = [...new Set(sheet.network.refused?.items.map(item => item.host))];
   const allowed = hostsForReview(sheet);
   return hosts.length
     ? "A probe call failed, and the sandbox refused connections to " + hostNames(allowed.length ? allowed : hosts) +
-      ". This server may need those hosts to work. " + (allowed.length
-        ? "The person can allow them from the sheet, and the trial then runs again. Until then, try another candidate from find."
+      ". This server may need " + (allowed.length === 1 ? "that host" : "those hosts") + " to work. " + (allowed.length
+        ? "The person can allow " + (allowed.length === 1 ? "it" : "them") + " from the sheet, and the trial then runs again. Until then, try another candidate from find."
         : "Try another candidate from find.")
     : "A probe call failed. Compare the arguments with the tool's input schema and run the trial again, or try another candidate from find.";
 }
@@ -112,9 +116,12 @@ export class Workspaces {
   private async entry(id: string, trial: string): Promise<Entry | null> {
     const sheet = await this.core.get(trial);
     if (!sheet || sheet.workspaceId !== id || sheet.state !== "finished") return null;
+    const attempted = sheet.calls.items.filter(call => call.attempted !== false && call.status !== "tool_missing");
+    const probeStatus = attempted.length ? attempted.every(call => probeSucceeded(call.status)) ? "probe succeeded" : "probe failed"
+      : sheet.requestedCalls?.length || sheet.calls.items.length ? "probe not sent" : "listing only";
     const entry: Entry = { id:trial, candidateId:sheet.candidateId, target:sheet.target,
-      name:sheet.candidate.untrustedData.name ?? sheet.candidateId, at:sheet.finishedAt, state:"waiting", uses:[],
-      hasSurface:!!sheet.surface, probed:sheet.calls.items.length > 0, failure:sheet.failure, diagnostic:sheet.untrustedData?.diagnostic };
+      name:sheet.candidate.untrustedData.name ?? sheet.candidateId, at:sheet.finishedAt, startedAt:sheet.startedAt, state:"waiting", uses:[],
+      hasSurface:!!sheet.surface, probed:sheet.calls.items.length > 0, probeStatus, failure:sheet.failure, diagnostic:sheet.untrustedData?.diagnostic };
     if (!sheet.decision) return entry;
     if (sheet.decision.decision === "reject") { entry.state = "rejected"; return entry; }
     if (!sheet.surface || sheet.decision.hash !== sheet.surface.hash) return entry;
@@ -243,7 +250,7 @@ export class Workspaces {
     return { ...sheet, use, workspaceState: entry?.state,
       ...(sheet.state === "finished" ? { next: sheet.failure && !sheet.surface ? couldNotTry(sheet.failure) :
         { sheetUrl: sheet.publicUrl, inboxUrl: this.core.applicationUrl + "/inbox",
-        message: failedProbeMessage(sheet) ?? (entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
+        message: hostGrantChangedSurface(sheet) ? changedHostProbeMessage : failedProbeMessage(sheet) ?? (entry?.state === "in use" ? "Read decision, then use call through Probation for this approval." :
           entry?.state === "waiting" && sheet.calls.items.length === 0 ? probeMessage + " " + nextMessage : nextMessage) } } : {}) };
   }
   async decision(id: string | undefined, trial: string) {

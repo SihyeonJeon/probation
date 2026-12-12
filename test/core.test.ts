@@ -90,6 +90,10 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     await mcp.connect(transport);
     assert.deepEqual((await mcp.listTools()).tools.map(item => item.name), ["find", "trial", "decision", "recheck", "evidence", "approved", "call"]);
     const response = await mcp.callTool({ name: "trial", arguments: { candidateId, target, need: "read text" } });
+    const wrongEvidenceId = await mcp.callTool({ name: "evidence", arguments: { id: candidateId } });
+    assert.equal(wrongEvidenceId.isError, true);
+    assert.match((wrongEvidenceId.content as {text:string}[])[0].text,
+      /evidence takes a trial id, the id at the end of a sheet address\. A candidate id starts a trial instead\./);
     const initial = JSON.parse((response.content as { text: string }[])[0].text);
     assert.equal(initial.difference.changed[0].name, "read");
     assert.equal(verify(null, Buffer.from(initial.receipt.hash, "ascii"), publicKey,
@@ -132,6 +136,22 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     assert.match(clean, /No refused connection attempts/);
     assert.match(clean, /Did not open the planted credential files/);
     assert.doesNotMatch(clean, /Hosts refused/);
+    const workspaceSheet = { ...observedNpm, workspaceId:sampleId };
+    const oneHost = sheetFragment(workspaceSheet,{canReview:true});
+    assert.match(oneHost,/Allowing that host lets the server send anything it holds in the sandbox there\./);
+    assert.match(oneHost,/Allow this host and run again/);
+    const multipleHosts = sheetFragment({ ...workspaceSheet, network:{...workspaceSheet.network,
+      refused:{...workspaceSheet.network.refused,items:[...workspaceSheet.network.refused.items,{host:"second.example",stage:"tools_list"}]} } },{canReview:true});
+    assert.match(multipleHosts,/Allowing those hosts lets the server send anything it holds in the sandbox to them\./);
+    assert.match(multipleHosts,/Allow these hosts and run again/);
+    const listing = { ...workspaceSheet, calls:{...workspaceSheet.calls,items:[]} };
+    assert.match(sheetFragment(listing,{canReview:true}),/Approve for this need/);
+    assert.doesNotMatch(sheetFragment(listing,{canReview:true}),/Approval needs a trial with a probe call/);
+    const withheld = sheetFragment({ ...listing, reviewerHosts:["outside.example"],
+      failure:{stage:"probe",code:"surface_mismatch"} },{canReview:true});
+    assert.match(withheld,/earlier probe call was not sent/);
+    assert.match(withheld,/<p class="how">Approval needs a trial with a probe call\. Ask your agent to run the trial again\.<\/p>/);
+    assert.doesNotMatch(withheld,/Approve for this need/);
     const path = base + "/t/" + probe.id;
     const reviewPage = await fetch(path);
     assert.equal(reviewPage.headers.get("Referrer-Policy"), "same-origin");
