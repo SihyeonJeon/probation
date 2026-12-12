@@ -9,7 +9,8 @@ type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
   use?: Use[]; callTools?: { name: string }[] };
 type Survey = {
-  sample: { count: number; date: string; needs: string[]; npmRerunCount?: number };
+  sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
+    parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
   trials: { id: string; name: string; handle: string | null; kind: "npm" | "remote"; outcome: string;
     indexTools: number | null; sandboxTools: number | null; hosts: string[] }[];
@@ -241,9 +242,14 @@ export async function renderSurvey(github?: string) {
     cell("Hosts", escape(row.hosts.join(", ")), "mono") + "</tr>").join(""), ["Index tools", "Sandbox tools"], "survey-servers");
   const correction = sample.npmRerunCount ?
     " We reran " + sample.npmRerunCount + " npm trials after a file-size limit in Probation's own sandbox stopped their installs." : "";
+  const parts = sample.parts?.map(part => part.count + " on " + part.dateKst +
+    (part.finishDateKst === part.dateKst ? "" : " through " + part.finishDateKst));
+  const coverage = parts?.length === 2
+    ? " We ran all eligible records from those search results in two parts, " + andList(parts) + " (Korea Standard Time)."
+    : "";
   const method = "On " + sample.date + " UTC, we requested up to 40 live MCP results per need from Wellknown for " + andList(sample.needs) +
     ". We took distinct results in round-robin search order, favored npm when available, and ran initialize and tools/list without credentials in Sandcovery Free under the default host allowlist." +
-    correction +
+    coverage + correction +
     " The npm allowlist permits only the npm registry." +
     " A package that loads its tool list from another host therefore lists fewer tools here than it would with that host allowed." +
     " The proxy logs successful host contacts and omits refused attempts." +

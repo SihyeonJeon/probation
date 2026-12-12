@@ -47,7 +47,7 @@ A recheck compares the fresh tool list with the pinned list. If the original tri
 
 ## Survey
 
-In the survey sample, **109 of 180** indexed servers listed tools without credentials and **49 of 180** returned HTTP 401 or 403 during initialization or listing. Of the **93** servers with both a sandbox list and an observed Wellknown list, **22** differed from the index. The results describe the servers selected for this run. [See the sample, method, and per-server results](https://probation-mcp.vercel.app/survey).
+In the survey, **296 of 435** indexed servers listed tools without credentials and **94 of 435** returned HTTP 401 or 403 during initialization. Of the **271** servers with both a sandbox list and an observed Wellknown list, **70** differed from the index. The results cover the eligible records from the original Wellknown searches. [See the cohort, method, and per-server results](https://probation-mcp.vercel.app/survey).
 
 ## Wellknown and Sandcovery
 
