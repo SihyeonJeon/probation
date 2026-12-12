@@ -129,7 +129,7 @@
     },
     {
       "key": "npm_egress",
-      "result": "npm trials that contacted a host beyond the npm registry during initialize or tools/list",
+      "result": "npm trials with a successful contact beyond the npm registry during initialize or tools/list",
       "numerator": 0,
       "denominator": 119
     }
@@ -5493,5 +5493,201 @@
         "registry.npmjs.org"
       ]
     }
-  ]
+  ],
+  "npmFollowUp": {
+    "dateKst": "2026-12-13",
+    "count": 119,
+    "proxyObserved": 118,
+    "watchComplete": 117,
+    "refusedTargets": 60,
+    "attempts": 186,
+    "truncated": 0,
+    "opened": 0,
+    "publishers": [
+      {
+        "label": "@pipeworx",
+        "targets": 45,
+        "attempts": 135
+      },
+      {
+        "label": "@sgpdirectory",
+        "targets": 2,
+        "attempts": 16
+      },
+      {
+        "label": "@agentage",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@atomicmail",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@convertcom",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@dmarc-examiner",
+        "targets": 1,
+        "attempts": 10
+      },
+      {
+        "label": "@drawio",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@hermitsh",
+        "targets": 1,
+        "attempts": 5
+      },
+      {
+        "label": "@maxwellintl",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@mgantlett",
+        "targets": 1,
+        "attempts": 3
+      },
+      {
+        "label": "@mmvv1638",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "@youdotcom-oss",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "gasp-standard-mcp",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "plugmcp-mcp",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "singapore-proxy-mcp",
+        "targets": 1,
+        "attempts": 8
+      }
+    ],
+    "phases": [
+      {
+        "label": "initialize",
+        "targets": 54,
+        "attempts": 90
+      },
+      {
+        "label": "tools_list",
+        "targets": 49,
+        "attempts": 94
+      },
+      {
+        "label": "install",
+        "targets": 2,
+        "attempts": 2
+      }
+    ],
+    "hosts": [
+      {
+        "label": "gateway.pipeworx.io",
+        "targets": 45,
+        "attempts": 135
+      },
+      {
+        "label": "404.directory",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "api.github.com",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "api.maxwellinternational.ai",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "api.nuget.org",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "api.you.com",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "catalog.agentage.io",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "eu.posthog.com",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "gaspwiki.com",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "github.com",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "hermitsh.ai",
+        "targets": 1,
+        "attempts": 5
+      },
+      {
+        "label": "mcp.dmarc-examiner.com",
+        "targets": 1,
+        "attempts": 10
+      },
+      {
+        "label": "mcp.sgpdirectory.com",
+        "targets": 1,
+        "attempts": 8
+      },
+      {
+        "label": "mcp.singaporemobileproxy.com",
+        "targets": 1,
+        "attempts": 8
+      },
+      {
+        "label": "plugmcp.ai",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "sgpdirectory.com",
+        "targets": 1,
+        "attempts": 8
+      },
+      {
+        "label": "sophialabs.ca",
+        "targets": 1,
+        "attempts": 1
+      },
+      {
+        "label": "viewer.diagrams.net",
+        "targets": 1,
+        "attempts": 1
+      }
+    ]
+  }
 }
