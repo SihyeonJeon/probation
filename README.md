@@ -13,6 +13,8 @@ Probation is the step between finding an MCP server and relying on it. Try the s
 
 Copy the Streamable HTTP configuration shown when you create a workspace. Give the configuration to your agent and keep the reviewer link for yourself. The agent can read decisions through MCP. You make them in the inbox or on the sheet.
 
+A reviewer can allow hosts from a trial’s refusal log and rerun the same probes. That lets the package send anything it holds in the sandbox to those hosts. Approval pins the tool list and the allowed hosts used by that run.
+
 ```json
 {
   "mcpServers": {

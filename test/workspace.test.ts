@@ -266,3 +266,81 @@ test("failed probes give a retry hand-off with or without refused hosts", () => 
   assert.match(failedProbeMessage({calls,network:{...network,refused:undefined}})!, /Compare the arguments/);
   assert.equal(failedProbeMessage({calls:{...calls,items:[{...call,status:"ok_output_omitted"}]},network}), undefined);
 });
+
+test("reviewer host grants come from a workspace sheet and stay pinned on approval", async () => {
+  const root = await mkdtemp(join(tmpdir(),"probation-host-grant-"));
+  const gateway = "gateway.example.com", other = "other.example.com";
+  const target = {kind:"npm" as const,name:"fixture-mcp",version:"1.0.0"};
+  const requests: Parameters<Sandbox["run"]>[0][] = [];
+  class PackageIndex extends IndexClient {
+    override async details() {
+      return {record:{observed:{package:{registry:"npm",name:target.name,latestVersion:target.version}}},
+        unavailable:[],requests:[]};
+    }
+  }
+  const sandbox: Sandbox = {name:"Fixture",async run(input) {
+    requests.push(input);
+    const status = input.extraHosts.includes(gateway) ? "ok" : "tool_error";
+    const refused = [gateway,other].find(host => !input.extraHosts.includes(host))!;
+    return {probe:{tools:[tool],calls:input.calls.map(call=>({tool:call.tool,status,ms:1,attempted:true})),
+      timingsMs:{},refusedHosts:{items:[{host:refused,stage:"initialize"}],truncated:false}},
+      ms:1,cleanup:"destroyed",networkMethod:"Fixture."};
+  }};
+  const core = new Core({index:new PackageIndex(),store:new FileStore(root),publicUrl:"https://probation.example",extraHosts:new Set(),sandbox});
+  const server = createServer(handler(core,{publicUrl:"https://probation.example",offerSecret:"host-grant-fixture",npmEnabled:true}));
+  const url = await listen(server);
+  const workspace = async () => {
+    const response = await fetch(url+"/connect",{method:"POST"});
+    const html = await response.text();
+    return {cookie:response.headers.get("set-cookie")!.split(";")[0],agent:html.match(/id="agent-token">([^<]+)/)![1]};
+  };
+  const run = (agent:string,input:unknown) => fetch(url+"/api/trials",{method:"POST",
+    headers:{authorization:"Bearer "+agent,"content-type":"application/json"},body:JSON.stringify(input)});
+  const post = (path:string, headers:Record<string,string>, body:Record<string,string>={}) => fetch(url+path,
+    {method:"POST",headers,body:new URLSearchParams(body),redirect:"manual"});
+  try {
+    const a = await workspace(), b = await workspace();
+    const input = {candidateId:record.id,target};
+    const listing = await (await run(a.agent,input)).json();
+    const probe = {tool:"read",arguments:{query:"example"}};
+    const trial = await (await run(a.agent,{...input,expectedHash:listing.surface.hash,calls:[probe]})).json();
+    assert.match(trial.next.message,/The person can allow them from the sheet/);
+    const path = "/t/"+trial.id+"/allow-hosts";
+    const startCount = requests.length;
+    assert.equal((await post(path,{Authorization:"Bearer "+a.agent})).status,401);
+    assert.equal((await post(path,{Cookie:b.cookie})).status,401);
+    assert.equal((await post(path,{Cookie:a.cookie,Origin:"https://outside.example"})).status,403);
+    assert.equal((await post(path,{Cookie:a.cookie},{hosts:other})).status,400);
+    assert.equal((await run(a.agent,{...input,extraHosts:[gateway]})).status,403);
+    assert.equal(requests.length,startCount);
+
+    const result = await post(path,{Cookie:a.cookie,Origin:"https://probation.example"});
+    assert.equal(result.status,303);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
+    assert.deepEqual(requests.at(-1)?.calls,[probe]);
+    const sheetPath = result.headers.get("location")!;
+    const rerun = await (await fetch(url+sheetPath+".json",{headers:{Cookie:a.cookie}})).json();
+    assert.deepEqual(rerun.reviewerHosts,[gateway]);
+    assert.equal(rerun.calls.items[0].status,"ok");
+    assert.match(await (await fetch(url+"/inbox",{headers:{Cookie:a.cookie}})).text(),new RegExp(sheetPath));
+    await run(a.agent,input);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
+    await run(b.agent,input);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[]);
+    assert.equal((await post(sheetPath+"/decision",{Cookie:a.cookie},{decision:"approve"})).status,303);
+
+    assert.equal((await post(sheetPath+"/allow-hosts",{Cookie:a.cookie})).status,303);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[other]);
+    const workspaces = new Workspaces(core,true);
+    const id = a.agent.split(".")[1];
+    const decision = await workspaces.decision(id,rerun.id);
+    assert.deepEqual(decision.decision?.extraHosts,[gateway]);
+    assert.equal((await workspaces.call(id,rerun.id,probe)).check.forwarded,true);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
+    await workspaces.recheck(id,rerun.id);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
+  } finally {
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(root,{recursive:true,force:true});
+  }
+});

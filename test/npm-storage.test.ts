@@ -96,3 +96,39 @@ with tempfile.TemporaryDirectory() as directory:
 `;
   await exec("python3", ["-B", "-c", script, fileURLToPath(new URL("../guest/", import.meta.url))]);
 });
+
+test("the guest proxy checks every resolved address even for an allowed host", async context => {
+  if (process.platform !== "linux") return context.skip("The guest proxy runs on Linux.");
+  const script = `
+import socket, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from probe import configure_proxy
+
+refused = {"items": [], "truncated": False}
+port = configure_proxy(["allowed.example"], {}, refused)
+def request(host):
+    with socket.socket() as client:
+        client.settimeout(3)
+        client.connect(("127.0.0.1", port))
+        client.sendall(f"CONNECT {host}:443 HTTP/1.1\\r\\n\\r\\n".encode())
+        return client.recv(4096)
+
+assert b"403 Forbidden" in request("other.example")
+assert refused["items"][0]["host"] == "other.example"
+for addresses in [
+    ["127.0.0.1"], ["10.1.2.3"], ["169.254.10.1"], ["169.254.169.254"],
+    ["::1"], ["fd00:ec2::254"], ["fe80::1"], ["8.8.8.8","192.168.1.5"],
+]:
+    records = [(0, 0, 0, "", (address, 443)) for address in addresses]
+    with patch("socket.getaddrinfo", return_value=records), patch("socket.create_connection") as connect:
+        assert not request("allowed.example")
+        connect.assert_not_called()
+
+with socket.socketpair()[0] as upstream:
+    with patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]), patch("socket.create_connection", return_value=upstream) as connect:
+        assert b"200 Connection Established" in request("allowed.example")
+        connect.assert_called_once_with(("8.8.8.8",443),timeout=8)
+`;
+  await exec("python3", ["-B", "-c", script, fileURLToPath(new URL("../guest/", import.meta.url))]);
+});

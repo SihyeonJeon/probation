@@ -3,7 +3,7 @@ import { SERVICE_NAME, destinations, difference, noDecisionMessage, probeSucceed
 import type { Offer } from "./offer.ts";
 import type { Snapshot, TrialInput, Target } from "./model.ts";
 import type { Core, Decision, Recheck, Sheet } from "./core.ts";
-import type { Use, Workspaces } from "./workspace.ts";
+import { hostsForReview, type Use, type Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
@@ -411,6 +411,14 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewD
      '<button class="primary" type="submit" name="decision" value="approve">Approve for this need</button>' : "") +
     '<button class="plain" type="submit" name="decision" value="reject">Reject</button></div></form>';
 }
+function hostReview(sheet: Sheet, view: ReviewDisplay) {
+  const hosts = view.canReview && !view.recorded ? hostsForReview(sheet) : [];
+  if (!hosts.length) return "";
+  return '<form class="decision" method="post" action="/t/' + attr(sheet.id) + '/allow-hosts">' +
+    '<p class="s">This server tried to reach ' + hosts.map(quote).join(", ") +
+    '. Allowing them lets it send anything it holds in the sandbox to those hosts. The trial runs again with the same probe calls.</p>' +
+    '<div class="actions"><button class="primary" type="submit">Allow these hosts and run again</button></div></form>';
+}
 export async function renderTrialStart(offer: Offer, token: string, calls: TrialInput["calls"], github?: string) {
   const pending = { id: "", state: "running" as const, name: offer.name, candidateId: offer.candidateId,
     target: offer.target, need: offer.need, calls, startedAt: new Date().toISOString(), stages: [] };
@@ -484,6 +492,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   } else if (refused) {
     finding("No refused connection attempts.");
   }
+  if (sheet.reviewerHosts?.length) finding("Hosts allowed by the person:", sheet.reviewerHosts.map(quote).join(", ") + ".", "");
   const planted = sheet.files.planted;
   const opened = planted?.items.filter(file => file.opened).map(file => file.path) ?? [];
   if (opened.length) finding("Opened a planted credential file.", opened.map(quote).join(", ") + ".", "differs");
@@ -566,7 +575,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">Approving pins this tool surface. A later recheck reports any change to it.</p>' : "") +
-    decision(sheet, view) +
+    decision(sheet, view) + hostReview(sheet, view) +
     (view.use ? useTable(sheet.id, view.use, view.callTools) : "") +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +

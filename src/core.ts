@@ -17,7 +17,8 @@ type Options = {
 };
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Recheck = Awaited<ReturnType<Core["recheck"]>>;
-export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string };
+export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string; extraHosts?: string[] };
+type ExecutionOptions = { recheck?: boolean; reviewerHosts?: string[] };
 export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string; workspaceId?: string;
   stages: { name: string; ms: number }[] };
 
@@ -86,7 +87,8 @@ export class Core {
       throw new ServiceError(409, "This trial has no completed surface to approve.");
     }
     const value: Decision = { decision, at: new Date().toISOString(),
-      hash: decision === "approve" ? sheet.surface!.hash : null, note };
+      hash: decision === "approve" ? sheet.surface!.hash : null, note,
+      ...(decision === "approve" && sheet.extraHosts.length ? { extraHosts: sheet.extraHosts } : {}) };
     if (!await this.options.store.put("decision", id, value)) throw new ServiceError(409, "This trial already has a decision.");
     return value;
   }
@@ -104,10 +106,10 @@ export class Core {
     const approvedHash = sha(normalize(approvedTools));
     const { execution } = this.begin({
       candidateId: pinned.candidateId, target: pinned.target, need: pinned.need,
-      extraHosts: pinned.extraHosts, calls,
+      extraHosts: (decision.extraHosts ?? pinned.extraHosts).filter(host => !pinned.reviewerHosts?.includes(host)), calls,
     }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }), false,
       { candidateId: pinned.candidateId, target: pinned.target, name: pinned.candidate.untrustedData.name ?? pinned.candidateId },
-      pinned.workspaceId, approvedTools, true);
+      pinned.workspaceId, approvedTools, { recheck: true, reviewerHosts: pinned.reviewerHosts });
     const trial = await execution;
     const result = {
       trial, approvedHash, approvedTools,
@@ -143,25 +145,34 @@ export class Core {
   private reserve() {
     if (this.running.size + this.activeCalls >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
   }
-  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, preset = false, offered?: Offer,
-    workspaceId?: string, expectedTools?: Tool[], recheck = false) {
-    this.reserve();
-    if (input.extraHosts.some(host => !this.options.extraHosts.has(host))) {
+  checkServiceHosts(hosts: string[]) {
+    if (hosts.some(host => !this.options.extraHosts.has(host))) {
       throw new ServiceError(403, "One or more extra hosts need service approval.");
+    }
+  }
+  begin(input: TrialInput, fresh = false, update?: (pending: Pending) => void, preset = false, offered?: Offer,
+    workspaceId?: string, expectedTools?: Tool[], options: ExecutionOptions = {}) {
+    this.reserve();
+    this.checkServiceHosts(input.extraHosts);
+    if (options.reviewerHosts?.length) {
+      if (!workspaceId || input.target?.kind !== "npm") throw new ServiceError(403, "Host approval requires an npm trial in a workspace.");
+      const extraHosts = [...new Set([...input.extraHosts, ...options.reviewerHosts])];
+      if (extraHosts.length > 8) throw new ServiceError(400, "A trial can allow up to eight extra hosts.");
+      input = { ...input, extraHosts };
     }
     const id = randomUUID();
     const pending: Pending = { id, state: "running", candidateId: input.candidateId, need: input.need,
       startedAt: new Date().toISOString(), name: offered?.name, target: offered?.target ?? input.target, calls: input.calls, workspaceId, stages: [{ name: "index", ms: 0 }] };
     this.running.set(id, pending);
     update?.(pending);
-    const execution = this.execute(input, pending, fresh, update, preset, offered, expectedTools, recheck).then(async sheet => {
+    const execution = this.execute(input, pending, fresh, update, preset, offered, expectedTools, options).then(async sheet => {
       await this.options.store.put("sheet", id, sheet);
       return sheet;
     }).finally(() => this.running.delete(id));
     return { pending, execution };
   }
   async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer,
-    expectedTools?: Tool[], recheck = false) {
+    expectedTools?: Tool[], { recheck = false, reviewerHosts }: ExecutionOptions = {}) {
     const started = performance.now();
     const index = input.candidateId === "ag_probationdemo" && offered ?
       { unavailable: [], requests: [] } as Awaited<ReturnType<IndexClient["details"]>> : await this.options.index.details(input.candidateId, fresh);
@@ -217,7 +228,7 @@ export class Core {
       ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
       ...(input.calls.length ? { requestedCalls: input.calls } : {}),
       candidate: { untrustedData: { name: pending.name, handle: index.record?.handle ?? index.hit?.handle ?? previous?.candidate.untrustedData.handle } },
-      target, extraHosts: input.extraHosts, provider: this.options.sandbox.name,
+      target, extraHosts: input.extraHosts, ...(reviewerHosts?.length ? { reviewerHosts } : {}), provider: this.options.sandbox.name,
       providerFacts: run.providerFacts,
       surface, difference: diff, cleanup: run.cleanup,
       failure: run.probe.failure ?? (run.cleanup === "failed" ? { stage: "cleanup", code: "destroy_failed" } : null),

@@ -303,7 +303,7 @@ export function handler(core: Core, settings: Settings) {
         }
         return response.end();
       }
-      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call)?$/.exec(path);
+      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call|\/allow-hosts)?$/.exec(path);
       if (match) {
         const id = sheetId.parse(match[1]);
         const action = match[2];
@@ -319,6 +319,15 @@ export function handler(core: Core, settings: Settings) {
           const result = await core.getRecheck(id);
           if (!result) throw new ServiceError(404, "Recheck not found.");
           return json(response, 200, result);
+        }
+        if (post && action === "/allow-hosts") {
+          if (!owner || !ownsReview || recorded) throw new ServiceError(401, "A review token is required.");
+          z.strictObject({}).parse(await body(request));
+          const release = await claimDemo();
+          try {
+            const rerun = await workspaces.allowHosts(owner,id);
+            return redirect(response, "/t/" + rerun.id);
+          } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
         }
         if (post && action === "/decision") {
           if (!canReview) {

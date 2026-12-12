@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Core, ServiceError, type Sheet } from "./core.ts";
-import { canonical, couldNotTry, difference, normalize, probeSucceeded, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Tool, type TrialInput } from "./model.ts";
+import { canonical, couldNotTry, difference, host, normalize, probeSucceeded, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Target, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
 import type { Offer } from "./offer.ts";
@@ -34,7 +34,8 @@ export type Use = {
   untrustedData: { arguments: Snapshot; result?: Snapshot };
 };
 type Surface = { hash: string; tools: Tool[] };
-type Pin = Surface & { generation: string };
+type Pin = Surface & { generation: string; extraHosts?: string[] };
+type HostGrant = { hosts: string[] };
 type Entry = {
   id: string; candidateId: string; target?: Sheet["target"]; name: string; at: string;
   state: "waiting" | "in use" | "held" | "rejected" | "stopped";
@@ -55,12 +56,20 @@ const describe = (value: unknown): Snapshot => {
 };
 const nextMessage = "Ask the person to decide in their Probation inbox. Give them the sheet address. Use through Probation is blocked until decision returns an approval.";
 const probeMessage = "No probe call has run yet. Run a trial with probe calls for the task, so the person sees the server do the work before deciding.";
-export function failedProbeMessage(sheet: Pick<Sheet, "calls" | "network">) {
+export function hostsForReview(sheet: Pick<Sheet, "calls" | "network"> & Partial<Sheet>) {
+  if (!sheet.workspaceId || sheet.target?.kind !== "npm" || (!sheet.surface && (sheet.requestedCalls?.length || sheet.calls.items.length))) return [];
+  return [...new Set(sheet.network.refused?.items.map(item => item.host).filter(name => host.safeParse(name).success))].slice(0,8);
+}
+const hostNames = (hosts: string[]) => hosts.map(host => JSON.stringify(host)).join(", ");
+export function failedProbeMessage(sheet: Pick<Sheet, "calls" | "network"> & Partial<Sheet>) {
   if (!sheet.calls.items.some(call => !probeSucceeded(call.status))) return;
   const hosts = [...new Set(sheet.network.refused?.items.map(item => item.host))];
+  const allowed = hostsForReview(sheet);
   return hosts.length
-    ? "A probe call failed, and the sandbox refused connections to " + hosts.map(host => JSON.stringify(host)).join(", ") +
-      ". This server may need those hosts to work. Try another candidate from find."
+    ? "A probe call failed, and the sandbox refused connections to " + hostNames(allowed.length ? allowed : hosts) +
+      ". This server may need those hosts to work. " + (allowed.length
+        ? "The person can allow them from the sheet, and the trial then runs again. Until then, try another candidate from find."
+        : "Try another candidate from find.")
     : "A probe call failed. Compare the arguments with the tool's input schema and run the trial again, or try another candidate from find.";
 }
 type BrowserTrial = { offer: Offer; update: NonNullable<Parameters<Core["begin"]>[2]> };
@@ -109,7 +118,7 @@ export class Workspaces {
     if (!sheet.decision) return entry;
     if (sheet.decision.decision === "reject") { entry.state = "rejected"; return entry; }
     if (!sheet.surface || sheet.decision.hash !== sheet.surface.hash) return entry;
-    let pin: Pin = { generation: trial, hash:sheet.surface.hash, tools:sheet.surface.untrustedData.tools };
+    let pin: Pin = { generation: trial, hash:sheet.surface.hash, tools:sheet.surface.untrustedData.tools, extraHosts:sheet.decision.extraHosts ?? sheet.extraHosts };
     for (let depth = 0; depth < useLimit; depth++) {
       const store = this.core.workspaceStore;
       const next = await store.get<Transition>("switch",pin.generation);
@@ -150,8 +159,37 @@ export class Workspaces {
   private sameTarget(entry: Entry, input: TrialInput) {
     return input.target ? sameTarget(entry.target,input.target) : entry.candidateId === input.candidateId;
   }
+  private grantKey(id: string, target: Target) {
+    return target.kind === "npm" ? sha([id,target.kind,target.name,target.version]) : "";
+  }
+  private async saveTrial(id: string, slots: number, execution: Promise<Sheet>) {
+    const sheet = await execution;
+    await this.append("workspace-trial",id,slots,trialLimit,{id:sheet.id});
+    return this.evidence(id, sheet.id);
+  }
+  async allowHosts(id: string, trial: string) {
+    return this.locked(id, async () => {
+      const sheet = await this.owned(id,trial);
+      if (sheet.state !== "finished" || !sheet.target || this.core.archived(trial)) throw new ServiceError(404, "Trial not found in this workspace.");
+      const hosts = hostsForReview(sheet);
+      if (!hosts.length) throw new ServiceError(400, "This trial has no refused hosts to allow.");
+      const { slots } = await this.trialIds(id);
+      if (slots >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
+      const input: TrialInput = { candidateId:sheet.candidateId, target:sheet.target, need:sheet.need,
+        calls:sheet.requestedCalls ?? sheet.calls.items.map(({tool,arguments:args}) => ({tool,arguments:args ?? {}})),
+        extraHosts:sheet.extraHosts.filter(host => !sheet.reviewerHosts?.includes(host)) };
+      this.core.checkServiceHosts(input.extraHosts);
+      if (new Set([...input.extraHosts,...hosts]).size > 8) throw new ServiceError(400, "A trial can allow up to eight extra hosts.");
+      const key = this.grantKey(id,sheet.target);
+      const prior = await this.records<HostGrant>("host-grant",key,trialLimit);
+      await this.append("host-grant",key,prior.length,trialLimit,{hosts});
+      return this.saveTrial(id,slots,this.core.begin(input,false,undefined,false,undefined,id,
+        sheet.surface?.untrustedData.tools,{reviewerHosts:hosts}).execution);
+    });
+  }
   async trial(id: string, input: TrialInput, {browser,once}: TrialOptions = {}) {
     return this.locked(id, async () => {
+      this.core.checkServiceHosts(input.extraHosts);
       const { ids, slots } = await this.trialIds(id);
       const entries = (await Promise.all(ids.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
       const existing = once && entries.find(entry => entry.candidateId === input.candidateId);
@@ -161,8 +199,8 @@ export class Workspaces {
       } : undefined;
       const approved = entries.filter(entry => entry.state === "in use" && this.supports(entry.target));
       const selected = demo?.target ?? browser?.offer.target ?? input.target ??
-        (approved.length ? await this.core.defaultTarget(input.candidateId) : undefined);
-      const effective = { ...input,target:selected };
+        await this.core.defaultTarget(input.candidateId);
+      const effective: TrialInput = { ...input,target:selected };
       const sameApproval = selected && approved.find(entry => this.sameTarget(entry,effective));
       if (sameApproval) return { state:"already approved" as const, id:sameApproval.id,
         message:"Use call with this id. Run recheck to compare the server again in a fresh sandbox." };
@@ -186,11 +224,10 @@ export class Workspaces {
       if (effective.calls.length && !expected && !browser) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
       if (effective.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
         this.sameTarget(entry,effective))) throw new ServiceError(409, "Use call for this server through Probation.");
-      const { execution } = this.core.begin(effective, false, browser?.update, !!browser && effective.calls.length > 0,
-        browser?.offer ?? demo, id, expected);
-      const sheet = await execution;
-      await this.append("workspace-trial",id,slots,trialLimit,{id:sheet.id});
-      return this.evidence(id, sheet.id);
+      const reviewerHosts = selected?.kind === "npm"
+        ? (await this.records<HostGrant>("host-grant",this.grantKey(id,selected),trialLimit)).at(-1)?.hosts : undefined;
+      return this.saveTrial(id,slots,this.core.begin(effective, false, browser?.update, !!browser && effective.calls.length > 0,
+        browser?.offer ?? demo, id, expected, {reviewerHosts}).execution);
     });
   }
   async owned(id: string, trial: string) {
@@ -239,7 +276,7 @@ export class Workspaces {
       const entry = await this.entry(id,trial);
       if (entry?.state !== "held" || !entry.pin || !entry.held || entry.held.hash !== hash)
         throw new ServiceError(409, "Open the current held surface in your inbox.");
-      const next: Transition = action === "approve" ? { pin:{ ...entry.held, generation: randomUUID() } } : {stopped:true};
+      const next: Transition = action === "approve" ? { pin:{ ...entry.held, generation: randomUUID(), extraHosts:entry.pin.extraHosts } } : {stopped:true};
       if (!await this.core.workspaceStore.put("switch",entry.pin.generation,next))
         throw new ServiceError(409, "This surface already has a decision.");
     });
@@ -309,7 +346,7 @@ export class Workspaces {
           let sandboxComplete = true;
           if (direct && entry.target.kind === "remote") probe = await direct(entry.target.url,entry.pin.hash,call);
           else {
-            const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: sheet.extraHosts,
+            const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: entry.pin.extraHosts ?? sheet.extraHosts,
               expectedTools: entry.pin.tools });
             probe = run.probe;
             sandboxComplete = run.cleanup === "destroyed";
