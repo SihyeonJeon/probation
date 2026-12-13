@@ -49,6 +49,8 @@ test("the public survey download preserves the cohort and missing observations",
     assert.match(html, /@pipeworx npm scope and gateway\.pipeworx\.io count as one publisher/);
     assert.match(html, /25 of 226 tool lists still differed and 15 of 73 npm packages still tried an outside host/);
     assert.match(html, /Of 3 changed remote servers, 2 used gateway\.pipeworx\.io/);
+    assert.match(html, /Listed tools that differ from Wellknown&#39;s saved observation/);
+    assert.match(html, /Wellknown observes a read-only handshake and does not invoke tools/);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(folder, { recursive: true, force: true });

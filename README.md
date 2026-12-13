@@ -85,11 +85,13 @@ A recheck replays the approved probes once and leaves result contents out of the
 
 ## Survey
 
-The survey ran all **435** eligible records from the original Wellknown searches in two parts. **296** listed tools without credentials, **94** returned HTTP 401 or 403 during initialization, and **45** failed for another reason. Of **271** comparable tool lists, **70** differed from the index across **26** publisher groups.
+The survey ran all **435** eligible records from the original Wellknown searches in two parts. **296** listed tools without credentials, **94** returned HTTP 401 or 403 during initialization, and **45** failed for another reason. Of **271** comparable targets, **70** listed tools that differ from Wellknown's saved observation, across **26** publisher groups.
 
 In the npm follow-up, **60 of 118** targets with a proxy log made at least one refused connection attempt. **Zero** planted files were opened in **117** runs with a complete file watch. [See the cohort, method, and results](https://probation-mcp.vercel.app/survey).
 
 The @pipeworx npm scope and gateway.pipeworx.io count as one publisher. It accounts for **45 of 70** tool-list differences and **45 of 60** npm targets with refused connections. Without that publisher, **25 of 226** tool lists still differed and **15 of 73** npm packages still tried an outside host. Those 15 packages represent 14 publishers.
+
+Wellknown observes a read-only handshake and does not invoke tools. Probation runs the server and reports what happened next.
 
 ## Wellknown and Sandcovery
 

@@ -118,6 +118,7 @@ function recentFinding(sheet: Sheet) {
   return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
 const homeRecordId = "74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
+const observationScope = "Wellknown observes a read-only handshake and does not invoke tools. Probation runs the server and reports what happened next.";
 const signedReceiptPath = (sheet: Sheet) =>
   "signed" in sheet.receipt && sheet.receipt.signed ? "/t/" + attr(sheet.id) + "/receipt.json" : undefined;
 
@@ -142,14 +143,15 @@ function homeStats(report: Survey) {
   const hours = Math.round(drift.hours.min) + " to " + Math.round(drift.hours.max);
   const stats = [
     [auth.numerator, auth.denominator, "indexed servers asked for credentials before listing a tool"],
-    [different.numerator, different.denominator, "offered a different tool list from the one the index recorded"],
+    [different.numerator, different.denominator, "listed tools that differ from Wellknown's saved observation"],
     [follow.refusedTargets, follow.proxyObserved, "npm packages tried a host outside the npm registry while only listing tools"],
     [drift.groups.remote.contractChanged, drift.groups.remote.bothListed,
       "remote servers changed tool descriptions or schemas within " + hours + " hours"],
   ];
   return '<div class="stats">' + stats.map(([n,total,label]) => '<div><p class="n">' + n + " of " + total +
     '</p><p class="l">' + escape(label) + '</p></div>').join("") + '</div><p class="note">' +
-    escape(publisherDisclosure(report)) + ' <a href="/survey">Method and every server</a></p>';
+    escape(publisherDisclosure(report)) + ' <a href="/survey">Method and every server</a></p><p class="note">' +
+    escape(observationScope) + '</p>';
 }
 
 export async function renderHome(core: Core, host: string, github?: string) {
@@ -377,6 +379,7 @@ export async function renderSurvey(github?: string) {
   const disclosure = publisherDisclosure(report);
   return template("survey", { count: String(sample.count), method: escape(method), totals, followUp,
     publisherNote: disclosure ? '<p class="note">' + escape(disclosure) + '</p>' : "",
+    observationScope: escape(observationScope),
     drift: report.drift ? driftSection(report.drift,report.publisherExclusion?.remoteHost) : "", candidates, github: gitHub(github) });
 }
 

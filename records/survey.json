@@ -105,7 +105,7 @@
     },
     {
       "key": "different",
-      "result": "Differed from the indexed tool surface (26 publisher groups, 43 from @pipeworx)",
+      "result": "Listed tools that differ from Wellknown's saved observation (26 publisher groups)",
       "numerator": 70,
       "denominator": 271
     },
