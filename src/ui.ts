@@ -151,7 +151,7 @@ function homeStats(report: Survey) {
   return '<div class="stats">' + stats.map(([n,total,label]) => '<div><p class="n">' + n + " of " + total +
     '</p><p class="l">' + escape(label) + '</p></div>').join("") + '</div><p class="note">' +
     escape(publisherDisclosure(report)) + ' <a href="/survey">Method and every server</a></p><p class="note">' +
-    escape(observationScope) + '</p>';
+    escape(observationScope) + '</p><p class="note">In a seeded test of nine server changes, the per-call check and a recheck caught 6.</p>';
 }
 
 export async function renderHome(core: Core, host: string, github?: string) {
