@@ -2,6 +2,8 @@
 
 Probation is the step between finding an MCP server and relying on it. Try the server in a throwaway sandbox, then have a person review the evidence and decide whether to approve its tool list. When the agent uses the server through Probation, Probation checks the approved list on every call and holds the server for review if the list changes.
 
+For admins who keep MCP allowlists in Copilot Enterprise, VS Code and Claude Code: the evidence for adding a server, and a hold when it changes.
+
 ![Probation home page with a recorded Web Fetch trial and four survey results](docs/img/home.png)
 
 *What a trial found, on the first screen*
@@ -65,7 +67,7 @@ A recheck compares the fresh tool list with the pinned list, the hosts reached o
 
 ## What catches what
 
-The per-call check caught 3 of 9 seeded changes. A recheck caught those three and three more. On Linux, each check starts from its own approval of the same baseline and uses the guest proxy and file watcher. The harness starts the fixture locally and routes the proxy to a loopback server without installing a package or creating a cloud sandbox.
+The per-call check caught 3 of 9 seeded changes. A recheck caught those three and three more. On Linux, each check starts from its own approval of the same baseline and uses the guest proxy and file watcher. The harness starts the fixture locally and routes the proxy to a loopback server without installing a package or creating a cloud sandbox. Run the [seeded tests](test/recheck.test.ts) with `node --test test/recheck.test.ts`.
 
 | Seeded change | Per-call check | Recheck | Missed by both |
 | --- | --- | --- | --- |
@@ -86,6 +88,8 @@ A recheck replays the approved probes once and leaves result contents out of the
 The survey ran all **435** eligible records from the original Wellknown searches in two parts. **296** listed tools without credentials, **94** returned HTTP 401 or 403 during initialization, and **45** failed for another reason. Of **271** comparable tool lists, **70** differed from the index across **26** publisher groups.
 
 In the npm follow-up, **60 of 118** targets with a proxy log made at least one refused connection attempt. **Zero** planted files were opened in **117** runs with a complete file watch. [See the cohort, method, and results](https://probation-mcp.vercel.app/survey).
+
+The @pipeworx npm scope and gateway.pipeworx.io count as one publisher. It accounts for **45 of 70** tool-list differences and **45 of 60** npm targets with refused connections. Without that publisher, **25 of 226** tool lists still differed and **15 of 73** npm packages still tried an outside host. Those 15 packages represent 14 publishers.
 
 ## Wellknown and Sandcovery
 

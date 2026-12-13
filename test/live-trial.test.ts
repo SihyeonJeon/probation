@@ -42,6 +42,12 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   const base = "http://127.0.0.1:" + address.port;
   const home = await (await fetch(base+"/")).text();
   assert.match(home,/<a href="\/live-trial">Run a live trial<\/a>/);
+  const recent = home.split('<h2 id="trials">')[1];
+  assert.ok(recent);
+  assert.doesNotMatch(recent,/<td[^>]*>\s*<\/td>/);
+  assert.doesNotMatch(recent,/>Waiting</);
+  assert.match(recent,/>FetchMCP API<.*?data-label="Need">Unavailable<.*?data-label="Decision">Recorded trial</s);
+  assert.match(recent,/>SaturnSQL<.*?data-label="Decision">Could not be tried</s);
   const find = await (await fetch(base+"/find?need=list+calendar+events")).text();
   assert.match(find,/Recorded candidates.*Calendly \(Unofficial\)/s);
   assert.equal(lookups,0);
@@ -66,6 +72,9 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   assert.equal(saved.index.reference,"recorded");
   assert.equal(saved.receipt.state,"not_requested");
   assert.equal(saved.cleanup,"destroyed");
+  assert.doesNotMatch(final.html,/Rate-card estimate/);
+  const recorded = await (await fetch(base+"/t/"+liveTrialRecord)).text();
+  assert.match(recorded,/Sandcovery sandbox.*Rate-card estimate \$0\.001488/);
 
   const capped = (await start()).at(-1);
   assert.equal(capped.url,"/t/"+liveTrialRecord);

@@ -21,7 +21,8 @@ type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
     parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
-  publisherGroups?: { byResult: Record<string, Record<string, number>> };
+  publisherExclusion?: { npmScope: string; remoteHost: string;
+    tools: { different: number; compared: number }; refused: { targets: number; observed: number } };
   drift?: { dateKst: string; hours: Interval; groups: Record<"npm" | "remote",DriftGroup> };
   npmFollowUp?: { dateKst: string; count: number; proxyObserved: number; watchComplete: number;
     refusedTargets: number; attempts: number; opened: number; truncated: number;
@@ -118,6 +119,18 @@ function recentFinding(sheet: Sheet) {
 }
 const homeRecordId = "74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
 
+function publisherDisclosure(report: Survey) {
+  const scope = report.publisherExclusion;
+  const different = report.metrics.find(metric => metric.key === "different");
+  const follow = report.npmFollowUp;
+  if (!scope || !different || !follow) return "";
+  return "The " + scope.npmScope + " npm scope and " + scope.remoteHost + " count as one publisher. It accounts for " +
+    (different.numerator - scope.tools.different) + " of " + different.numerator + " tool-list differences and " +
+    (follow.refusedTargets - scope.refused.targets) + " of " + follow.refusedTargets + " npm targets with refused connections. " +
+    "Without that publisher, " + scope.tools.different + " of " + scope.tools.compared + " tool lists still differed and " +
+    scope.refused.targets + " of " + scope.refused.observed + " npm packages still tried an outside host.";
+}
+
 function homeStats(report: Survey) {
   const auth = report.metrics.find(metric => metric.key === "auth");
   const different = report.metrics.find(metric => metric.key === "different");
@@ -132,17 +145,9 @@ function homeStats(report: Survey) {
     [drift.groups.remote.contractChanged, drift.groups.remote.bothListed,
       "remote servers changed tool descriptions or schemas within " + hours + " hours"],
   ];
-  const fromPublisher = report.publisherGroups?.byResult.different?.["@pipeworx"];
-  const refusedFromPublisher = follow.publishers.find(row => row.label === "@pipeworx")?.targets;
-  const atGateway = drift.groups.remote.publishers["gateway.pipeworx.io"];
-  const changed = drift.groups.remote.changed;
-  const publisherNote = fromPublisher && refusedFromPublisher && atGateway && changed
-    ? "One publisher accounts for " + fromPublisher + " of the " + different.numerator + " and " + refusedFromPublisher +
-      " of the " + follow.refusedTargets + ", and " + (atGateway === 2 ? "two" : atGateway) + " of the " +
-      (changed === 3 ? "three" : changed) + " changed servers sit behind its gateway. " : "";
   return '<div class="stats">' + stats.map(([n,total,label]) => '<div><p class="n">' + n + " of " + total +
     '</p><p class="l">' + escape(label) + '</p></div>').join("") + '</div><p class="note">' +
-    escape(publisherNote) + '<a href="/survey">Method and every server</a></p>';
+    escape(publisherDisclosure(report)) + ' <a href="/survey">Method and every server</a></p>';
 }
 
 export async function renderHome(core: Core, host: string, github?: string) {
@@ -157,10 +162,12 @@ export async function renderHome(core: Core, host: string, github?: string) {
   const rows = await Promise.all(recent.map(async sheet => {
     const decision = (await core.decision(sheet.id)).decision;
     const finding = recentFinding(sheet);
+    const decisionText = decision ? decision.decision === "approve" ? "Approved" : "Rejected" :
+      !canApproveSheet(sheet) ? "Could not be tried" : core.archived(sheet.id) ? "Recorded trial" : "Awaiting a decision";
     return '<tr class="row-link">' + cell("Candidate", '<a href="/t/' + attr(sheet.id) + '">' + quote(names.get(sheet.candidateId) ?? sheetName(sheet)) +
       '</a><span class="sub">' + escape(status(sheet)) + (sheet.target && sheet.target.kind !== "remote" ? ", version " + quote(sheet.target.version) : "") + "</span>") +
-      cell("Need", escape(sheet.need)) + cell("Finding", escape(finding.text), finding.css) +
-      cell("Decision", decision ? (decision.decision === "approve" ? "Approved" : "Rejected") : sheet.surface ? "Waiting" : "") +
+      cell("Need", escape(sheet.need?.trim() || "Unavailable")) + cell("Finding", escape(finding.text), finding.css) +
+      cell("Decision", decisionText) +
       cell("Run time", seconds(sheet.timeline.sandboxMs), "num") + "</tr>";
   }));
   const trials = rows.length ? '<h2 id="trials">Recent trials</h2>' +
@@ -274,8 +281,9 @@ function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) 
   return '<section aria-labelledby="use"><h2 id="use">Use</h2><p class="how">' + gateScope + '</p>' + form + body + '</section>';
 }
 
-function driftSection(drift: NonNullable<Survey["drift"]>) {
+function driftSection(drift: NonNullable<Survey["drift"]>, publisherHost?: string) {
   const { npm, remote } = drift.groups;
+  const atGateway = publisherHost ? remote.publishers[publisherHost] : undefined;
   const fraction = (value: number, total: number) => total ? value + " / " + total : "—";
   const gap = (value: Interval) => [value.min,value.median,value.max].map(hours => hours.toFixed(1)).join(" / ");
   const pair = (label: string, value: (group: DriftGroup) => string | number) => [label,value(npm),value(remote)];
@@ -307,7 +315,8 @@ function driftSection(drift: NonNullable<Survey["drift"]>) {
     "The time between runs was " + drift.hours.min.toFixed(2) + " to " + drift.hours.max.toFixed(2) + " hours, with a median of " + drift.hours.median.toFixed(2) + ". " +
     "We compared each run with its earlier sandbox listing. npm package versions were pinned, dependency resolution could vary, and the registry was the only allowed host. " +
     "Added tools, removed tools and changed fields can overlap. For a sample of targets with changed hashes, at most one per publisher group, we ran a third listing immediately. " +
-    "The npm refusal comparison uses the earlier follow-up and complete proxy logs. Direct traffic rejected by the firewall is outside that view.") +
+    "The npm refusal comparison uses the earlier follow-up and complete proxy logs. Direct traffic rejected by the firewall is outside that view." +
+    (atGateway ? " Of " + remote.changed + " changed remote servers, " + atGateway + " used " + publisherHost + "." : "")) +
     table(["Result", "npm", "Remote"], rows.map(([label,npm,remote]) => "<tr>" + cell("Result",escape(label)) +
       cell("npm",escape(npm),"num") + cell("Remote",escape(remote),"num") + "</tr>").join(""), ["npm","Remote"]);
 }
@@ -357,7 +366,10 @@ export async function renderSurvey(github?: string) {
     (follow ? " The original pass logged successful host contacts. We ran the " + follow.count + " npm targets again on " +
       follow.dateKst + " KST with refused attempts logged." : " The proxy logs successful host contacts and omits refused attempts.") +
     " Publisher groups use the npm scope, the package name for unscoped npm packages, or the remote hostname.";
-  return template("survey", { count: String(sample.count), method: escape(method), totals, followUp, drift: report.drift ? driftSection(report.drift) : "", candidates, github: gitHub(github) });
+  const disclosure = publisherDisclosure(report);
+  return template("survey", { count: String(sample.count), method: escape(method), totals, followUp,
+    publisherNote: disclosure ? '<p class="note">' + escape(disclosure) + '</p>' : "",
+    drift: report.drift ? driftSection(report.drift,report.publisherExclusion?.remoteHost) : "", candidates, github: gitHub(github) });
 }
 
 export async function renderFind(need: string, github?: string, recorded: Sheet[] = [], signOffer?: (offer: Offer) => string) {
@@ -648,11 +660,14 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     row.count++;
     refusedByHost.set(event.host, row);
   }
+  const estimate = sheet.providerFacts?.estimatedMicroUsd;
+  const cost = sheet.provider === "Sandcovery" && typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0
+    ? ' · <a href="https://www.sandcovery.com/docs/billing#what-you-pay">Rate-card estimate $' + (estimate / 1_000_000).toFixed(6) + '</a>' : "";
   const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
     " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
       ? ", " + sheet.providerFacts.vcpu + " vCPU " + (sheet.providerFacts.memoryMib / 1024) + " GiB" : "") +
-    " · " + seconds(sheet.timeline.sandboxMs) + (sheet.cleanup === "destroyed" ? " · sandbox destroyed" : "") + '</p>' +
+    " · " + seconds(sheet.timeline.sandboxMs) + (sheet.cleanup === "destroyed" ? " · sandbox destroyed" : "") + cost + '</p>' +
     '<p class="facts">' + (sheet.need ? "need: " + escape(sheet.need) + " · " : "") +
     '<a href="' + escape(recordLink(sheet.candidate.untrustedData.handle, sheet.candidateId)) + '">Wellknown record</a> · ' +
     '<a href="/t/' + attr(sheet.id) + '.json">this sheet as JSON</a></p>';

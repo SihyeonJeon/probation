@@ -134,6 +134,12 @@
       "denominator": 119
     }
   ],
+  "publisherExclusion": {
+    "npmScope": "@pipeworx",
+    "remoteHost": "gateway.pipeworx.io",
+    "tools": { "different": 25, "compared": 226 },
+    "refused": { "targets": 15, "observed": 73 }
+  },
   "publisherGroups": {
     "method": "npm scope, unscoped npm package name, or remote hostname",
     "byResult": {

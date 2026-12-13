@@ -44,7 +44,11 @@ test("the public survey download preserves the cohort and missing observations",
 
     const page = await fetch(base + "/survey");
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /<\/p>\s*<p class="note">The per-record results are available as <a href="\/survey\.json">JSON<\/a>\.<\/p>/);
+    const html = await page.text();
+    assert.match(html, /<\/p>\s*<p class="note">The per-record results are available as <a href="\/survey\.json">JSON<\/a>\.<\/p>/);
+    assert.match(html, /@pipeworx npm scope and gateway\.pipeworx\.io count as one publisher/);
+    assert.match(html, /25 of 226 tool lists still differed and 15 of 73 npm packages still tried an outside host/);
+    assert.match(html, /Of 3 changed remote servers, 2 used gateway\.pipeworx\.io/);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(folder, { recursive: true, force: true });
