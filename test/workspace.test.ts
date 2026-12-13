@@ -202,6 +202,12 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(heldUse.surface,"unchecked");
     assert.equal(heldUse.refusal,"held");
     const heldSheet = await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text();
+    const heldSummary = /<ul class="findings"><li><span class="differs">Held\.<\/span> The tool list changed after approval: Added: <span class="quoted">extra<\/span>\. Changed: <span class="quoted">read<\/span>\. Calls are refused until you approve the new list or stop using the server\./;
+    assert.match(heldSheet,heldSummary);
+    assert.match(heldSheet,/<p class="decided">[^<]*<\/p><form class="decision" method="post" action="\/inbox\/hold">/);
+    const agentSheet = await (await fetch(base+"/t/"+probed.id,{headers:{authorization:"Bearer "+a.token}})).text();
+    assert.match(agentSheet,heldSummary);
+    assert.doesNotMatch(agentSheet,/action="\/inbox\/hold"/);
     assert.match(heldSheet,/<td data-label="Surface" class="differs">held<\/td>/);
     assert.match(heldSheet,/<td data-label="Outcome">Refused<span class="sub">held<\/span><\/td>/);
     assert.equal(forwarded,count);
@@ -210,10 +216,13 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const inbox=await inboxResponse.text();
     assert.match(inbox,/Approve the new surface/);
     assert.match(inbox,/data-label="Last gateway check">[^<]*changed/);
+    const holdForm = /<form class="decision" method="post" action="\/inbox\/hold">.*?<\/form>/;
+    assert.equal(heldSheet.match(holdForm)?.[0],inbox.match(holdForm)?.[0]);
     const hash=sha(normalize(tools));
     const release=await fetch(base+"/inbox/hold",{method:"POST",headers:{cookie:a.cookie},redirect:"manual",
       body:new URLSearchParams({id:probed.id,action:"approve",hash})});
     assert.equal(release.status,303);
+    assert.doesNotMatch(await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text(),heldSummary);
     assert.equal((await invoke(probed.id)).check.forwarded,true);
     assert.equal(forwarded,count+1);
     tools = [tool,{name:"replacement"}];
@@ -221,6 +230,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     const stop = await fetch(base+"/inbox/hold",{method:"POST",headers:{cookie:a.cookie},redirect:"manual",
       body:new URLSearchParams({id:probed.id,action:"stop",hash:sha(normalize(tools))})});
     assert.equal(stop.status,303);
+    assert.doesNotMatch(await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text(),/action="\/inbox\/hold"/);
     assert.equal((await decide(probed.id,"approve",{cookie:a.cookie})).status,409);
     assert.equal((await client.callTool({name:"trial",arguments:{candidateId:record.id,target}})).isError,true);
     assert.match(await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text(),/Allow trials of this server again/);

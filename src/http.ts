@@ -321,7 +321,8 @@ export function handler(core: Core, settings: Settings) {
         const owner = current?.workspaceId;
         const ownsReview = !!owner && reviewWorkspace === owner;
         const canReview = (owner ? ownsReview : reviewerAllowed || visitorAllowed) && !recorded;
-        const reviewOptions = () => owner && ownsReview && !recorded ? workspaces.reviewOptions(owner,id) : undefined;
+        const reviewOptions = () => owner && (ownsReview || workspace === owner) && !recorded ?
+          workspaces.reviewOptions(owner,id,ownsReview) : undefined;
         if (get && action === "/decision") return json(response, 200, await workspaces.decision(ownsReview ? owner : workspace, id));
         if (get && action === "/recheck") {
           if (owner && !ownsReview && workspace !== owner) throw new ServiceError(404, "Trial not found.");

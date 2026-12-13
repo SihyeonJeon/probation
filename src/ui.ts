@@ -6,8 +6,9 @@ import type { Core, Decision, Recheck, Sheet } from "./core.ts";
 import { hostGrantChangedSurface, hostsForReview, type Use, type Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
+type Hold = NonNullable<Awaited<ReturnType<Workspaces["reviewOptions"]>>["hold"]>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
-  use?: Use[]; callTools?: { name: string }[]; grantedHosts?: string[]; canReopen?: boolean };
+  use?: Use[]; callTools?: { name: string }[]; grantedHosts?: string[]; canReopen?: boolean; hold?: Hold };
 type FollowUpCount = { label: string; targets: number; attempts: number };
 type Interval = { min: number; median: number; max: number };
 type DriftGroup = {
@@ -201,6 +202,13 @@ function changeText(old: Parameters<typeof difference>[0], current: Parameters<t
     .filter(([,names]) => names.length).map(([label,names]) => " " + label + ": " + names.map(quote).join(", ") + ".").join("");
 }
 
+function holdForm(id: string, hash: string) {
+  return '<form class="decision" method="post" action="/inbox/hold">' +
+    '<input type="hidden" name="id" value="' + escape(id) + '"><input type="hidden" name="hash" value="' + escape(hash) +
+    '"><div class="actions"><button class="primary" name="action" value="approve">Approve the new surface</button>' +
+    '<button class="plain" name="action" value="stop">Stop using</button></div></form>';
+}
+
 type Inbox = Awaited<ReturnType<Workspaces["inbox"]>>;
 export async function renderInbox(entries: Inbox | null, github?: string) {
   const title = '<h1 class="sheet">Probation inbox</h1>';
@@ -212,10 +220,7 @@ export async function renderInbox(entries: Inbox | null, github?: string) {
         escape(hashShort(row.pin.hash)) + '</td>' : cell("Pinned surface","—","mono");
       const last = row.uses.findLast(use => use.surface !== "unchecked");
       const review = row.state === "held" && row.pin && row.held ?
-        '<div class="sub">' + changeText(row.pin.tools,row.held.tools) + '</div><form class="decision" method="post" action="/inbox/hold">' +
-        '<input type="hidden" name="id" value="' + escape(row.id) + '"><input type="hidden" name="hash" value="' + escape(row.held.hash) +
-        '"><div class="actions"><button class="primary" name="action" value="approve">Approve the new surface</button>' +
-        '<button class="plain" name="action" value="stop">Stop using</button></div></form>' : "";
+        '<div class="sub">' + changeText(row.pin.tools,row.held.tools) + '</div>' + holdForm(row.id,row.held.hash) : "";
       return '<tr>' + cell("Trial",'<a href="/t/' + attr(row.id) + '">' + escape(row.name) + '</a><br><span class="facts">' +
         escape(status(row) + " · " + row.startedAt.slice(11,16) + " UTC · " + row.probeStatus) + '</span>') +
         pinned + cell("Last gateway check",last ? utc(last.at) + " · " + escape(last.surface) : "—") +
@@ -485,7 +490,8 @@ function decision(sheet: Extract<DisplaySheet,{state:"finished"}>, view: ReviewD
   if (value) {
     return '<p class="decided">' + (value.decision === "approve" ? "Approved" : "Rejected") +
       " through the review page on " + utc(value.at) + "." + (value.hash ? " Pinned surface " + hashShort(value.hash) + "." : "") +
-      "</p>" + (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "") +
+      "</p>" + (view.canReview && view.hold ? holdForm(sheet.id,view.hold.hash) : "") +
+      (value.note ? '<p class="note">' + escape(value.note) + "</p>" : "") +
       recheckLine(sheet, view.recheck) +
       (view.canReview && value.decision === "approve" ? '<form data-recheck method="post" action="/api/trials/' + attr(sheet.id) +
         '/recheck?stream=1"><button class="plain" type="submit">Recheck now</button></form>' : "");
@@ -539,13 +545,17 @@ function findingLine(label: string, fact: string, style: string) {
     (fact ? " " + fact : "") + "</li>";
 }
 const findingsList = (findings: string[]) => findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "";
-function sheetFindings(sheet: Sheet, currentGrant?: string[]) {
+function sheetFindings(sheet: Sheet, currentGrant?: string[], hold?: Hold) {
   const indexed = sheet.index.observation?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const findings: string[] = [];
   const diff = sheet.difference;
   const finding = (label: string, fact = "", style = "agrees") =>
     findings.push(findingLine(label, fact, style));
+  if (hold) {
+    finding("Held.", "The tool list changed after approval:" + changeText(hold.before,hold.after) +
+      " Calls are refused until you approve the new list or stop using the server.", "differs");
+  }
   for (const call of sheet.calls.items) {
     if (probeSucceeded(call.status) && call.status.endsWith("_output_omitted") && call.summary) {
       finding("The probe call succeeded.", quote(call.tool) + " returned " + Math.round(call.summary.bytes / 1000) +
@@ -609,7 +619,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const indexed = observed?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
-  const { markup: findings, fetch } = sheetFindings(sheet, view.grantedHosts);
+  const { markup: findings, fetch } = sheetFindings(sheet, view.grantedHosts, view.hold);
   const changed = new Map(sheet.difference?.changed.map(tool => [tool.name,tool.fields]));
   const refused = sheet.network.refused;
   const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();

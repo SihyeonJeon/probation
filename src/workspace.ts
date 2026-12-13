@@ -200,11 +200,14 @@ export class Workspaces {
     if (closed.some(entry => entry.state === "rejected")) throw new ServiceError(409, rejectedMessage);
     if (closed.length) throw new ServiceError(409, stoppedMessage);
   }
-  async reviewOptions(id: string, trial: string) {
+  async reviewOptions(id: string, trial: string, canReview = true) {
     const entry = await this.entry(id,trial);
+    const hold = entry?.state === "held" && entry.pin && entry.held ?
+      { before: entry.pin.tools, after: entry.held.tools, hash: entry.held.hash } : undefined;
     return {
-      grantedHosts: await this.hostGrant(id,entry?.target),
-      canReopen: !!entry && (await this.closed([entry])).length > 0,
+      hold,
+      grantedHosts: canReview ? await this.hostGrant(id,entry?.target) : undefined,
+      canReopen: canReview && !!entry && (await this.closed([entry])).length > 0,
     };
   }
   async reopen(id: string, trial: string) {
