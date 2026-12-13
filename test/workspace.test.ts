@@ -32,6 +32,8 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
   let callError = false;
   let forwarded = 0;
   let starts = 0;
+  let lastExtraHosts: string[] = [];
+  const presetHost = "gateway.example.com";
   const fixture = createServer(async (request,response) => {
     const chunks=[];
     for await (const chunk of request) chunks.push(chunk);
@@ -47,6 +49,7 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     (await (await fetch(upstream,{method:"POST",body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})})).json()).result;
   const sandbox: Sandbox = { name:"Fixture sandbox", async run(input) {
     starts++;
+    lastExtraHosts = input.extraHosts;
     await rpc("initialize");
     const { tools: listed } = await rpc("tools/list");
     const same = sha(normalize(listed)) === sha(normalize(input.expectedTools ?? []));
@@ -66,9 +69,9 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     if(path.endsWith("/tools")) return Response.json({current:{tools:[tool]}});
     return Response.json({declared:{name:"Fixture",endpoints:[{url:target.url}]}});
   }});
-  const service = createServer(handler(new Core({index,sandbox,store:new FileStore(root),publicUrl:"http://localhost",extraHosts:new Set()}),
+  const service = createServer(handler(new Core({index,sandbox,store:new FileStore(root),publicUrl:"http://localhost",extraHosts:new Set([presetHost])}),
     {publicUrl:"http://localhost",offerSecret:"fixture-secret",
-      publicProbes:{[record.id]:[{tool:"read",arguments:{number:1}}]}}));
+      publicProbes:{[record.id]:[{tool:"read",arguments:{number:1}}]},publicHosts:{[record.id]:[presetHost]}}));
   const base = await listen(service);
   const client = new Client({name:"fixture",version:"1"});
   try{
@@ -81,6 +84,17 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
       return {token,reviewer,cookie:response.headers.get("set-cookie")!.split(";")[0]};
     };
     const a=await create(),b=await create();
+    const demo = async () => {
+      const response = await fetch(base+"/demo-mcp/"+a.token.split(".")[1],{
+        method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"}),
+      });
+      assert.equal(response.status,200);
+      return (await response.json()).result.tools.map(({name}:{name:string})=>name);
+    };
+    assert.deepEqual(await demo(),["read"]);
+    assert.equal((await fetch(base+"/inbox/demo-change",{method:"POST",headers:{cookie:a.cookie}})).status,200);
+    assert.deepEqual(await demo(),["read","status"]);
     await client.connect(new StreamableHTTPClientTransport(new URL(base+"/mcp"),{
       requestInit:{headers:{Authorization:"Bearer "+a.token}},
     }));
@@ -115,6 +129,21 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal((await decide(probed.id,"approve",{cookie:b.cookie})).status,401);
     assert.equal((await decide(listed.id,"reject",{cookie:a.cookie})).status,303);
     assert.equal((await invoke(listed.id)).check.forwarded,false);
+    const startAfterReject = starts;
+    for (const input of [{candidateId:record.id},{candidateId:record.id,target,expectedHash:listed.surface.hash,calls:[{tool:"read",arguments:{}}]}]) {
+      const response = await fetch(base+"/api/trials",{
+        method:"POST",headers:{authorization:"Bearer "+a.token,"content-type":"application/json"},body:JSON.stringify(input),
+      });
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).error,"The person rejected this server for this workspace. Try another candidate from find.");
+    }
+    assert.equal(starts,startAfterReject);
+    const reopen = (id:string,headers:Record<string,string>) => fetch(base+"/t/"+id+"/reopen-trials",
+      {method:"POST",headers,redirect:"manual",body:new URLSearchParams()});
+    assert.match(await (await fetch(base+"/t/"+listed.id,{headers:{cookie:a.cookie}})).text(),/Allow trials of this server again/);
+    assert.equal((await reopen(listed.id,{authorization:"Bearer "+a.token})).status,401);
+    assert.equal((await reopen(listed.id,{cookie:b.cookie})).status,401);
+    assert.equal((await reopen(listed.id,{cookie:a.cookie})).status,303);
     assert.equal((await decide(probed.id,"approve",{cookie:a.cookie})).status,303);
     assert.equal((await mcp("decision",{id:probed.id})).decision.decision,"approve");
     const usable=await mcp("approved",{});
@@ -187,16 +216,41 @@ test("workspace roles, holding and releasing calls, behavioral recheck and find 
     assert.equal(release.status,303);
     assert.equal((await invoke(probed.id)).check.forwarded,true);
     assert.equal(forwarded,count+1);
+    tools = [tool,{name:"replacement"}];
+    assert.equal((await invoke(probed.id)).check.surface,"changed");
+    const stop = await fetch(base+"/inbox/hold",{method:"POST",headers:{cookie:a.cookie},redirect:"manual",
+      body:new URLSearchParams({id:probed.id,action:"stop",hash:sha(normalize(tools))})});
+    assert.equal(stop.status,303);
+    assert.equal((await decide(probed.id,"approve",{cookie:a.cookie})).status,409);
+    assert.equal((await client.callTool({name:"trial",arguments:{candidateId:record.id,target}})).isError,true);
+    assert.match(await (await fetch(base+"/t/"+probed.id,{headers:{cookie:a.cookie}})).text(),/Allow trials of this server again/);
+    assert.equal((await reopen(probed.id,{cookie:a.cookie})).status,303);
+    const replacement = await mcp("trial",{candidateId:record.id,target});
+    assert.equal((await decide(replacement.id,"approve",{cookie:a.cookie})).status,303);
+    assert.deepEqual((await mcp("approved",{})).servers.map(({id}:{id:string})=>id),[replacement.id]);
+    assert.equal((await invoke(probed.id)).check.forwarded,false);
+    for (let n=0;n<101;n++) {
+      const refused = await mcp("call",{id:replacement.id,tool:"absent",arguments:{n}});
+      assert.equal(refused.check.forwarded,false);
+    }
+    assert.equal((await invoke(replacement.id)).check.forwarded,true);
+    const latest = (await mcp("evidence",{id:replacement.id})).use;
+    assert.equal(latest.length,100);
+    assert.equal(latest.at(-1).forwarded,true);
     const restored=await fetch(base+"/inbox/open",{method:"POST",redirect:"manual",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({review:a.reviewer})});
     assert.equal(restored.headers.get("set-cookie")?.split(";")[0],a.cookie);
 
     callError=false;
     const offer=trialOffers("fixture-secret").sign({candidateId:record.id,name:record.name,target});
+    const visitor = await fetch(base+"/api/demo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({offer})});
+    assert.match(await visitor.text(),/"url":"\/t\//);
+    assert.deepEqual(lastExtraHosts,[presetHost]);
     const started=await fetch(base+"/api/demo",{method:"POST",headers:{cookie:b.cookie,"Content-Type":"application/json"},
       body:JSON.stringify({offer})});
     assert.equal(started.headers.get("set-cookie"),null);
     const updates=(await started.text()).trim().split("\n").map(line=>JSON.parse(line));
+    assert.deepEqual(lastExtraHosts,[]);
     const trialUrl=updates.at(-1).url;
     const browserId=trialUrl.split("/").at(-1);
     assert.match(await (await fetch(base+"/inbox",{headers:{cookie:b.cookie}})).text(),new RegExp(trialUrl));
@@ -272,6 +326,7 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
   const gateway = "gateway.example.com", other = "other.example.com";
   const target = {kind:"npm" as const,name:"fixture-mcp",version:"1.0.0"};
   const requests: Parameters<Sandbox["run"]>[0][] = [];
+  let changedPinnedSurface = false;
   class PackageIndex extends IndexClient {
     override async details() {
       return {record:{observed:{package:{registry:"npm",name:target.name,latestVersion:target.version}}},
@@ -281,7 +336,7 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
   const sandbox: Sandbox = {name:"Fixture",async run(input) {
     requests.push(input);
     const status = input.extraHosts.includes(gateway) ? "ok" : "tool_error";
-    const changed = input.extraHosts.includes(other);
+    const changed = input.extraHosts.includes(other) || changedPinnedSurface;
     const refused = [gateway,other].find(host => !input.extraHosts.includes(host))!;
     return {probe:{tools:changed ? [{...tool,name:"renamed"}] : [tool],
       ...(changed ? {failure:{stage:"probe",code:"surface_mismatch"}} : {}),
@@ -289,7 +344,7 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
       timingsMs:{},refusedHosts:{items:[{host:refused,stage:"initialize"}],truncated:false}},
       ms:1,cleanup:"destroyed",networkMethod:"Fixture."};
   }};
-  const core = new Core({index:new PackageIndex(),store:new FileStore(root),publicUrl:"https://probation.example",extraHosts:new Set(),sandbox});
+  const core = new Core({index:new PackageIndex(),store:new FileStore(root),publicUrl:"https://probation.example",extraHosts:new Set([gateway]),sandbox});
   const server = createServer(handler(core,{publicUrl:"https://probation.example",offerSecret:"host-grant-fixture",npmEnabled:true}));
   const url = await listen(server);
   const workspace = async () => {
@@ -347,10 +402,47 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
     }
     const decision = await workspaces.decision(id,rerun.id);
     assert.deepEqual(decision.decision?.extraHosts,[gateway]);
+    const reviewerPage = await (await fetch(url+"/t/"+listing.id,{headers:{Cookie:a.cookie}})).text();
+    assert.match(reviewerPage,/Hosts allowed by the person: .*other\.example\.com.*Stop allowing these hosts/);
+    assert.doesNotMatch(await (await fetch(url+"/t/"+listing.id,{headers:{Authorization:"Bearer "+a.agent}})).text(),/Stop allowing these hosts/);
+    const revoke = "/t/"+listing.id+"/revoke-hosts";
+    assert.equal((await post(revoke,{Authorization:"Bearer "+a.agent})).status,401);
+    assert.equal((await post(revoke,{Cookie:b.cookie})).status,401);
+    assert.equal((await post(revoke,{Cookie:a.cookie,Origin:"https://outside.example"})).status,403);
+    assert.equal((await post(revoke,{Cookie:a.cookie})).status,303);
+    assert.doesNotMatch(await (await fetch(url+"/t/"+listing.id,{headers:{Cookie:a.cookie}})).text(),/Stop allowing these hosts/);
+    const client = new Client({name:"host-policy",version:"1"});
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(url+"/mcp"),{
+        requestInit:{headers:{Authorization:"Bearer "+a.agent}},
+      }));
+      const before = requests.length;
+      for (const [name,input] of [["call",{id:rerun.id,...probe}],["recheck",{id:rerun.id}]] as const) {
+        const response = await client.callTool({name,arguments:{...input,extraHosts:[gateway]}});
+        assert.equal(response.isError,true);
+        assert.equal((response.content as {text:string}[])[0].text,"One or more extra hosts need service approval.");
+      }
+      assert.equal(requests.length,before);
+    } finally { await client.close(); }
     assert.equal((await workspaces.call(id,rerun.id,probe)).check.forwarded,true);
     assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
     await workspaces.recheck(id,rerun.id);
     assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
+    assert.equal((await post(path,{Cookie:a.cookie})).status,303);
+    assert.deepEqual((await workspaces.reviewOptions(id,listing.id)).grantedHosts,[gateway]);
+    changedPinnedSurface = true;
+    assert.equal((await workspaces.call(id,rerun.id,probe)).check.surface,"changed");
+    await workspaces.reviewHold(id,rerun.id,"stop",sha(normalize([{...tool,name:"renamed"}])));
+    assert.deepEqual((await workspaces.reviewOptions(id,listing.id)).grantedHosts,[]);
+    await workspaces.reopen(id,rerun.id);
+    changedPinnedSurface = false;
+    assert.equal((await post(path,{Cookie:a.cookie})).status,303);
+    assert.deepEqual((await workspaces.reviewOptions(id,listing.id)).grantedHosts,[gateway]);
+    assert.equal((await post("/t/"+listing.id+"/decision",{Cookie:a.cookie},{decision:"reject"})).status,303);
+    assert.deepEqual((await workspaces.reviewOptions(id,listing.id)).grantedHosts,[]);
+    await workspaces.reopen(id,listing.id);
+    assert.equal((await run(a.agent,input)).status,201);
+    assert.deepEqual(requests.at(-1)?.extraHosts,[]);
   } finally {
     await new Promise<void>(resolve=>server.close(()=>resolve()));
     await rm(root,{recursive:true,force:true});

@@ -45,6 +45,11 @@ type Entry = {
 type Transition = { pin: Pin } | { stopped: true };
 const trialLimit = 80;
 const useLimit = 100;
+const rejectedMessage = "The person rejected this server for this workspace. Try another candidate from find.";
+const stoppedMessage = "Use call for an approved server. Held and stopped servers cannot run probes.";
+export function rejectAgentHosts(hosts: string[]) {
+  if (hosts.length) throw new ServiceError(403, "One or more extra hosts need service approval.");
+}
 const recordKey = (id: string, offset: number) => {
   const hex = sha([id,offset]);
   return [hex.slice(0,8),hex.slice(8,12),"4"+hex.slice(13,16),"a"+hex.slice(17,20),hex.slice(20,32)].join("-");
@@ -109,6 +114,8 @@ export class Workspaces {
     throw new ServiceError(429, "This workspace reached its record limit.");
   }
   async uses(id: string) {
+    const log = await this.core.workspaceStore.get<Use[]>("use-log",id);
+    if (log) return log;
     const starts = await this.records<Use>("use-start",id,useLimit);
     return Promise.all(starts.map(async (start,offset) =>
       await this.core.workspaceStore.get<Use>("use-end",recordKey(id,offset)) ?? start));
@@ -125,12 +132,13 @@ export class Workspaces {
     if (!sheet.decision) return entry;
     if (sheet.decision.decision === "reject") { entry.state = "rejected"; return entry; }
     if (!sheet.surface || sheet.decision.hash !== sheet.surface.hash) return entry;
-    let pin: Pin = { generation: trial, hash:sheet.surface.hash, tools:sheet.surface.untrustedData.tools, extraHosts:sheet.decision.extraHosts ?? sheet.extraHosts };
+    const extraHosts = (sheet.decision.extraHosts ?? sheet.extraHosts).filter(name => sheet.reviewerHosts?.includes(name));
+    let pin: Pin = { generation: trial, hash:sheet.surface.hash, tools:sheet.surface.untrustedData.tools, extraHosts };
     for (let depth = 0; depth < useLimit; depth++) {
       const store = this.core.workspaceStore;
       const next = await store.get<Transition>("switch",pin.generation);
       if (next && "stopped" in next) { entry.state = "stopped"; return entry; }
-      if (next) { pin = next.pin; continue; }
+      if (next) { pin = { ...next.pin, extraHosts }; continue; }
       const held = await store.get<Surface>("hold",pin.generation);
       return { ...entry, state: held ? "held" : "in use", pin, held:held ?? undefined };
     }
@@ -140,6 +148,9 @@ export class Workspaces {
     const ids = await this.records<{id:string}>("workspace-trial",id,trialLimit);
     const old = await this.core.workspaceStore.get<{ trials?: Record<string, Entry> }>("workspace",id);
     return { slots: ids.length, ids: [...new Set([...ids.map(row => row.id),...Object.keys(old?.trials ?? {})])] };
+  }
+  private async entries(id: string, trials: string[]) {
+    return (await Promise.all(trials.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
   }
   async create() {
     return randomUUID();
@@ -167,7 +178,50 @@ export class Workspaces {
     return input.target ? sameTarget(entry.target,input.target) : entry.candidateId === input.candidateId;
   }
   private grantKey(id: string, target: Target) {
-    return target.kind === "npm" ? sha([id,target.kind,target.name,target.version]) : "";
+    return target.kind === "npm" ? sha([id,target.kind,target.name,target.version]) : undefined;
+  }
+  private async hostGrant(id: string, target?: Target) {
+    const key = target && this.grantKey(id,target);
+    if (!key) return [];
+    const current = await this.core.workspaceStore.get<HostGrant>("current-host-grant",recordKey(key,0));
+    return current?.hosts ?? (await this.records<HostGrant>("host-grant",key,trialLimit)).at(-1)?.hosts ?? [];
+  }
+  private async saveGrant(id: string, target: Target | undefined, hosts: string[]) {
+    const key = target && this.grantKey(id,target);
+    if (key) await this.core.workspaceStore.put("current-host-grant",recordKey(key,0),{ hosts });
+  }
+  private async closed(entries: Entry[]) {
+    const declined = entries.filter(entry => entry.state === "rejected" || entry.state === "stopped");
+    const blocked = await Promise.all(declined.map(async entry =>
+      await this.core.workspaceStore.get("trial-reopened",entry.id) ? [] : [entry]));
+    return blocked.flat();
+  }
+  private assertOpen(closed: Entry[]) {
+    if (closed.some(entry => entry.state === "rejected")) throw new ServiceError(409, rejectedMessage);
+    if (closed.length) throw new ServiceError(409, stoppedMessage);
+  }
+  async reviewOptions(id: string, trial: string) {
+    const entry = await this.entry(id,trial);
+    return {
+      grantedHosts: await this.hostGrant(id,entry?.target),
+      canReopen: !!entry && (await this.closed([entry])).length > 0,
+    };
+  }
+  async reopen(id: string, trial: string) {
+    return this.locked(id, async () => {
+      const entry = await this.entry(id,trial);
+      if (!entry || !["rejected","stopped"].includes(entry.state)) throw new ServiceError(409, "This trial is no longer awaiting a decision.");
+      const { ids } = await this.trialIds(id);
+      const matching = (await this.entries(id,ids)).filter(row => entry.target ? sameTarget(row.target,entry.target) : row.candidateId === entry.candidateId);
+      for (const row of await this.closed(matching)) await this.core.workspaceStore.put("trial-reopened",row.id,true);
+    });
+  }
+  async revokeHosts(id: string, trial: string) {
+    return this.locked(id, async () => {
+      const sheet = await this.owned(id,trial);
+      if (sheet.state !== "finished" || sheet.target?.kind !== "npm") throw new ServiceError(404, "Trial not found in this workspace.");
+      await this.saveGrant(id,sheet.target,[]);
+    });
   }
   private async saveTrial(id: string, slots: number, execution: Promise<Sheet>) {
     const sheet = await execution;
@@ -180,25 +234,22 @@ export class Workspaces {
       if (sheet.state !== "finished" || !sheet.target || this.core.archived(trial)) throw new ServiceError(404, "Trial not found in this workspace.");
       const hosts = hostsForReview(sheet);
       if (!hosts.length) throw new ServiceError(400, "This trial has no refused hosts to allow.");
-      const { slots } = await this.trialIds(id);
+      const { ids, slots } = await this.trialIds(id);
+      this.assertOpen(await this.closed((await this.entries(id,ids)).filter(row => sameTarget(row.target,sheet.target!))));
       if (slots >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
       const input: TrialInput = { candidateId:sheet.candidateId, target:sheet.target, need:sheet.need,
         calls:sheet.requestedCalls ?? sheet.calls.items.map(({tool,arguments:args}) => ({tool,arguments:args ?? {}})),
-        extraHosts:sheet.extraHosts.filter(host => !sheet.reviewerHosts?.includes(host)) };
-      this.core.checkServiceHosts(input.extraHosts);
-      if (new Set([...input.extraHosts,...hosts]).size > 8) throw new ServiceError(400, "A trial can allow up to eight extra hosts.");
-      const key = this.grantKey(id,sheet.target);
-      const prior = await this.records<HostGrant>("host-grant",key,trialLimit);
-      await this.append("host-grant",key,prior.length,trialLimit,{hosts});
+        extraHosts:[] };
+      await this.saveGrant(id,sheet.target,hosts);
       return this.saveTrial(id,slots,this.core.begin(input,false,undefined,false,undefined,id,
         sheet.surface?.untrustedData.tools,{reviewerHosts:hosts}).execution);
     });
   }
   async trial(id: string, input: TrialInput, {browser,once}: TrialOptions = {}) {
     return this.locked(id, async () => {
-      this.core.checkServiceHosts(input.extraHosts);
+      rejectAgentHosts(input.extraHosts);
       const { ids, slots } = await this.trialIds(id);
-      const entries = (await Promise.all(ids.map(trial => this.entry(id,trial)))).filter(entry => entry !== null);
+      const entries = await this.entries(id,ids);
       const existing = once && entries.find(entry => entry.candidateId === input.candidateId);
       if (existing) return this.evidence(id,existing.id);
       const demo = input.candidateId === demoCandidate ? {
@@ -208,18 +259,19 @@ export class Workspaces {
       const selected = demo?.target ?? browser?.offer.target ?? input.target ??
         await this.core.defaultTarget(input.candidateId);
       const effective: TrialInput = { ...input,target:selected };
+      const matching = entries.filter(entry => this.sameTarget(entry,effective));
+      this.assertOpen(await this.closed(matching));
       const sameApproval = selected && approved.find(entry => this.sameTarget(entry,effective));
       if (sameApproval) return { state:"already approved" as const, id:sameApproval.id,
         message:"Use call with this id. Run recheck to compare the server again in a fresh sandbox." };
       if (entries.length >= trialLimit) throw new ServiceError(429, "This workspace reached its trial limit.");
       // An approval governs every invocation through Probation for this target, including probe requests.
-      if (input.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
-        this.sameTarget(entry,effective))) {
-        throw new ServiceError(409, "Use call for an approved server. Held and stopped servers cannot run probes.");
+      if (input.calls.length && matching.some(entry => entry.state === "held" || entry.state === "in use")) {
+        throw new ServiceError(409, stoppedMessage);
       }
       let expected: Tool[] | undefined;
       if (effective.calls.length && effective.expectedHash) {
-        for (const prior of entries.filter(entry => this.sameTarget(entry,effective))) {
+        for (const prior of matching) {
           const sheet = await this.core.get(prior.id);
           if (sheet?.state === "finished" && sheet.surface?.hash === effective.expectedHash) {
             expected = sheet.surface.untrustedData.tools;
@@ -229,10 +281,7 @@ export class Workspaces {
         }
       }
       if (effective.calls.length && !expected && !browser) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
-      if (effective.calls.length && entries.some(entry => entry.state !== "waiting" && entry.state !== "rejected" &&
-        this.sameTarget(entry,effective))) throw new ServiceError(409, "Use call for this server through Probation.");
-      const reviewerHosts = selected?.kind === "npm"
-        ? (await this.records<HostGrant>("host-grant",this.grantKey(id,selected),trialLimit)).at(-1)?.hosts : undefined;
+      const reviewerHosts = await this.hostGrant(id,effective.target);
       return this.saveTrial(id,slots,this.core.begin(effective, false, browser?.update, !!browser && effective.calls.length > 0,
         browser?.offer ?? demo, id, expected, {reviewerHosts}).execution);
     });
@@ -263,7 +312,7 @@ export class Workspaces {
     const entry = await this.entry(id!,trial);
     const value = await this.core.decision(trial);
     return { id: trial, decision: entry?.state === "in use" && entry.pin && value.decision
-      ? { ...value.decision, hash: entry.pin.hash }
+      ? { ...value.decision, hash: entry.pin.hash, extraHosts: entry.pin.extraHosts?.length ? entry.pin.extraHosts : undefined }
       : entry?.state === "rejected" ? value.decision : null, state: entry?.state, next: sheet.next };
   }
   async review(id: string, trial: string, decision: "approve" | "reject", note: string) {
@@ -271,9 +320,19 @@ export class Workspaces {
       const sheet = await this.owned(id, trial);
       const entry = await this.entry(id,trial);
       if (!entry || entry.state !== "waiting" || sheet.state !== "finished") throw new ServiceError(409, "This trial is no longer awaiting a decision.");
-      if (decision === "approve" && (await this.inbox(id)).some(row => row.id !== trial &&
-          ["in use","held","stopped"].includes(row.state) && canonical(row.target) === canonical(entry.target))) {
-        throw new ServiceError(409, "Review the existing approval in your inbox.");
+      const { ids } = await this.trialIds(id);
+      const matching = (await this.entries(id,ids)).filter(row => row.id !== trial &&
+        (entry.target ? sameTarget(row.target,entry.target) : row.candidateId === entry.candidateId));
+      const approvals = matching.filter(row => row.pin && (row.state === "in use" || row.state === "held"));
+      if (decision === "approve") {
+        this.assertOpen(await this.closed(matching));
+        if (approvals.length) throw new ServiceError(409, "Review the existing approval in your inbox.");
+      } else {
+        await this.saveGrant(id,entry.target,[]);
+        for (const row of approvals) {
+          if (!await this.core.workspaceStore.put("switch",row.pin!.generation,{stopped:true}))
+            throw new ServiceError(409, "This surface already has a decision.");
+        }
       }
       return this.core.review(trial, decision, note);
     });
@@ -283,6 +342,7 @@ export class Workspaces {
       const entry = await this.entry(id,trial);
       if (entry?.state !== "held" || !entry.pin || !entry.held || entry.held.hash !== hash)
         throw new ServiceError(409, "Open the current held surface in your inbox.");
+      if (action === "stop") await this.saveGrant(id,entry.target,[]);
       const next: Transition = action === "approve" ? { pin:{ ...entry.held, generation: randomUUID(), extraHosts:entry.pin.extraHosts } } : {stopped:true};
       if (!await this.core.workspaceStore.put("switch",entry.pin.generation,next))
         throw new ServiceError(409, "This surface already has a decision.");
@@ -290,12 +350,12 @@ export class Workspaces {
   }
   async recheck(id: string | undefined, trial: string, progress?: Parameters<Core["recheck"]>[1]) {
     const sheet = await this.evidence(id,trial);
-    if (!sheet.workspaceId) return this.core.recheck(trial,progress);
+    if (!sheet.workspaceId) return this.core.recheck(trial,progress,undefined,id ? [] : undefined);
     return this.locked(sheet.workspaceId, async () => {
       if (id !== sheet.workspaceId) throw new ServiceError(404, "Trial not found in this workspace.");
       const entry = await this.entry(sheet.workspaceId!,trial);
       if (entry?.state !== "in use" || !entry.pin) throw new ServiceError(409, "This server needs approval in the Probation inbox.");
-      return this.core.recheck(trial,progress,entry.pin.tools);
+      return this.core.recheck(trial,progress,entry.pin.tools,entry.pin.extraHosts ?? []);
     });
   }
   async approved(id: string) {
@@ -331,7 +391,8 @@ export class Workspaces {
         surface: "unchecked", forwarded: false, untrustedData: { arguments: describe(call.arguments) } };
       // Publish the attempted operation before sending the call so an interrupted run has a record.
       use.status = "pending";
-      const event = await this.append("use-start",trial,uses.length,useLimit,use);
+      const log = [...uses.slice(1 - useLimit),use];
+      await this.core.workspaceStore.put("use-log",trial,log);
       let result: ProbeResult["calls"][number] | undefined;
       let changes: ReturnType<typeof difference> | undefined;
       let reason: string | undefined;
@@ -353,7 +414,7 @@ export class Workspaces {
           let sandboxComplete = true;
           if (direct && entry.target.kind === "remote") probe = await direct(entry.target.url,entry.pin.hash,call);
           else {
-            const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: entry.pin.extraHosts ?? sheet.extraHosts,
+            const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: entry.pin.extraHosts ?? [],
               expectedTools: entry.pin.tools });
             probe = run.probe;
             sandboxComplete = run.cleanup === "destroyed";
@@ -385,7 +446,7 @@ export class Workspaces {
         reason = error instanceof ServiceError ? error.message : "The gateway did not complete the request.";
       }
       use.ms = Math.round(performance.now() - start);
-      await this.core.workspaceStore.put("use-end",event,use);
+      await this.core.workspaceStore.put("use-log",trial,log);
       return { status: use.status, reason, changes: changes && { untrustedData: changes },
         check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, location: use.location,
           checkMs: use.checkMs, sandboxMs: use.location === "sandbox" ? use.checkMs : undefined, toolMs: result?.ms },

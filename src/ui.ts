@@ -7,7 +7,7 @@ import { hostGrantChangedSurface, hostsForReview, type Use, type Workspaces } fr
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
-  use?: Use[]; callTools?: { name: string }[] };
+  use?: Use[]; callTools?: { name: string }[]; grantedHosts?: string[]; canReopen?: boolean };
 type FollowUpCount = { label: string; targets: number; attempts: number };
 type Interval = { min: number; median: number; max: number };
 type DriftGroup = {
@@ -498,6 +498,15 @@ function hostReview(sheet: Sheet, view: ReviewDisplay) {
     ' The trial runs again with the same probe calls.</p><div class="actions"><button class="primary" type="submit">' +
     (single ? "Allow this host and run again" : "Allow these hosts and run again") + '</button></div></form>';
 }
+function reviewControls(id: string, view: ReviewDisplay) {
+  if (!view.canReview) return "";
+  const control = (action: string, label: string, copy = "") =>
+    '<form class="decision" method="post" action="/t/' + attr(id) + '/' + action + '">' + copy +
+    '<button class="plain" type="submit">' + label + '</button></form>';
+  return (view.canReopen ? control("reopen-trials", "Allow trials of this server again") : "") +
+    (view.grantedHosts?.length ? control("revoke-hosts", "Stop allowing these hosts",
+      '<p class="how">Hosts allowed by the person: ' + view.grantedHosts.map(quote).join(", ") + '.</p>') : "");
+}
 export async function renderTrialStart(offer: Offer, token: string, calls: TrialInput["calls"], github?: string) {
   const pending = { id: "", state: "running" as const, name: offer.name, candidateId: offer.candidateId,
     target: offer.target, need: offer.need, calls, startedAt: new Date().toISOString(), stages: [] };
@@ -513,7 +522,7 @@ export async function renderSheet(sheet: DisplaySheet, github?: string, view: Re
   return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, view) });
 }
 const fieldLabels = {description:"description",inputSchema:"input schema",outputSchema:"output schema",title:"title",annotations:"annotations"};
-function sheetFindings(sheet: Sheet) {
+function sheetFindings(sheet: Sheet, currentGrant?: string[]) {
   const indexed = sheet.index.observation?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const findings: string[] = [];
@@ -562,7 +571,10 @@ function sheetFindings(sheet: Sheet) {
   } else if (refused) {
     finding("No refused connection attempts.");
   }
-  if (sheet.reviewerHosts?.length) finding("Hosts allowed by the person:", sheet.reviewerHosts.map(quote).join(", ") + ".", "");
+  if (sheet.reviewerHosts?.length && (sheet.reviewerHosts.length !== currentGrant?.length ||
+      sheet.reviewerHosts.some(host => !currentGrant.includes(host)))) {
+    finding("Hosts allowed by the person:", sheet.reviewerHosts.map(quote).join(", ") + ".", "");
+  }
   const planted = sheet.files.planted;
   const opened = planted?.items.filter(file => file.opened).map(file => file.path) ?? [];
   if (opened.length) finding("Opened a planted credential file.", opened.map(quote).join(", ") + ".", "differs");
@@ -581,7 +593,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const indexed = observed?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
-  const { markup: findings, fetch } = sheetFindings(sheet);
+  const { markup: findings, fetch } = sheetFindings(sheet, view.grantedHosts);
   const changed = new Map(sheet.difference?.changed.map(tool => [tool.name,tool.fields]));
   const refused = sheet.network.refused;
   const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
@@ -668,7 +680,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">' + (needsProbe
       ? "Approval needs a trial with a probe call. Ask your agent to run the trial again."
       : "Approving pins this tool surface. A later recheck reports any change to it.") + '</p>' : "") +
-    decision(sheet, view) + hostReview(sheet, view) +
+    decision(sheet, view) + hostReview(sheet, view) + reviewControls(sheet.id, view) +
     (view.use ? useTable(sheet.id, view.use, view.callTools) : "") +
     heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +

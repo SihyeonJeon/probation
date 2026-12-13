@@ -8,7 +8,7 @@ import { trialOffers } from "./offer.ts";
 import { Core, ServiceError } from "./core.ts";
 import { findInput, id as candidateId, probeInput, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
 import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
-import { agentTrial, demoCandidate, demoName, legacyWorkspace, Workspaces, workspaceTokens } from "./workspace.ts";
+import { agentTrial, demoCandidate, demoName, legacyWorkspace, rejectAgentHosts, Workspaces, workspaceTokens } from "./workspace.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
 const now = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -106,8 +106,8 @@ async function mcp(core: Core, workspaces: Workspaces, request: IncomingMessage,
     input => guard(async () => agentTrial(await workspaces.trial(workspace!, input)), true));
   server.registerTool("decision", { description: "Read the person's decision for a trial.", inputSchema: z.object({ id: sheetId }) },
     input => guard(() => workspaces.decision(workspace, input.id)));
-  server.registerTool("recheck", { description: "Compare a fresh sandbox tool list with a pinned approval.", inputSchema: z.object({ id: sheetId }) },
-    input => guard(() => workspaces.recheck(workspace, input.id), true));
+  server.registerTool("recheck", { description: "Compare a fresh sandbox tool list with a pinned approval.", inputSchema: z.object({ id: sheetId, extraHosts: trialInput.shape.extraHosts }) },
+    ({ id, extraHosts }) => guard(() => { rejectAgentHosts(extraHosts); return workspaces.recheck(workspace, id); }, true));
   server.registerTool("evidence", { description: "Read a trial's evidence sheet.", inputSchema: z.object({
     id: z.uuid({ error: issue => candidateId.safeParse(issue.input).success
       ? "evidence takes a trial id, the id at the end of a sheet address. A candidate id starts a trial instead." : undefined }),
@@ -115,8 +115,8 @@ async function mcp(core: Core, workspaces: Workspaces, request: IncomingMessage,
     input => guard(async () => agentTrial(await workspaces.evidence(workspace, input.id))));
   server.registerTool("approved", { description: "List the servers this workspace may use now.", inputSchema: z.object({}) },
     () => guard(() => workspaces.approved(workspace!), true));
-  server.registerTool("call", { description: "Call a tool on an approved server. Probation checks its tool list against the approval first.", inputSchema: probeInput.extend({ id: sheetId }) },
-    ({ id, ...input }) => guard(() => workspaces.call(workspace!, id, input), true));
+  server.registerTool("call", { description: "Call a tool on an approved server. Probation checks its tool list against the approval first.", inputSchema: probeInput.extend({ id: sheetId, extraHosts: trialInput.shape.extraHosts }) },
+    ({ id, extraHosts, ...input }) => guard(() => { rejectAgentHosts(extraHosts); return workspaces.call(workspace!, id, input); }, true));
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   response.on("close", () => { void server.close().catch(() => {}); });
   await server.connect(transport);
@@ -277,7 +277,7 @@ export function handler(core: Core, settings: Settings) {
         if (!offer) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
         const input = { candidateId: offer.candidateId, need: offer.need, target: offer.target };
         const calls = settings.publicProbes?.[input.candidateId] ?? [];
-        const extraHosts = calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
+        const extraHosts = !browserWorkspace && calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
         let sendUpdate: ReturnType<typeof stream> | undefined;
         let release: (() => Promise<void>) | undefined;
         try {
@@ -294,8 +294,8 @@ export function handler(core: Core, settings: Settings) {
               const approved = await core.get(sheet.id);
               if (!approved) throw new ServiceError(404, "Trial not found.");
               const [use,callTools] = await Promise.all([workspaces.uses(sheet.id),workspaces.callTools(browserWorkspace,sheet.id)]);
-              sendUpdate({ html: sheetFragment(approved,{canReview:true,use,callTools}), url: "/t/" + sheet.id });
-            } else sendUpdate({ html: sheetFragment(sheet,{canReview:true}), url: "/t/" + sheet.id });
+              sendUpdate({ html: sheetFragment(approved,{canReview:true,use,callTools,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
+            } else sendUpdate({ html: sheetFragment(sheet,{canReview:true,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
           } else {
             const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer);
             if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
@@ -311,7 +311,7 @@ export function handler(core: Core, settings: Settings) {
         }
         return response.end();
       }
-      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call|\/allow-hosts)?$/.exec(path);
+      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call|\/allow-hosts|\/reopen-trials|\/revoke-hosts)?$/.exec(path);
       if (match) {
         const id = sheetId.parse(match[1]);
         const action = match[2];
@@ -321,6 +321,7 @@ export function handler(core: Core, settings: Settings) {
         const owner = current?.workspaceId;
         const ownsReview = !!owner && reviewWorkspace === owner;
         const canReview = (owner ? ownsReview : reviewerAllowed || visitorAllowed) && !recorded;
+        const reviewOptions = () => owner && ownsReview && !recorded ? workspaces.reviewOptions(owner,id) : undefined;
         if (get && action === "/decision") return json(response, 200, await workspaces.decision(ownsReview ? owner : workspace, id));
         if (get && action === "/recheck") {
           if (owner && !ownsReview && workspace !== owner) throw new ServiceError(404, "Trial not found.");
@@ -336,6 +337,12 @@ export function handler(core: Core, settings: Settings) {
             const rerun = await workspaces.allowHosts(owner,id);
             return redirect(response, "/t/" + rerun.id);
           } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+        }
+        if (post && (action === "/reopen-trials" || action === "/revoke-hosts")) {
+          if (!owner || !ownsReview || recorded) throw new ServiceError(401, "A review token is required.");
+          if (action === "/reopen-trials") await workspaces.reopen(owner,id);
+          else await workspaces.revokeHosts(owner,id);
+          return redirect(response, "/t/" + id + "#decision");
         }
         if (post && action === "/decision") {
           if (!canReview) {
@@ -374,7 +381,7 @@ export function handler(core: Core, settings: Settings) {
               const recheck = await workspaces.recheck(owner, id, pending => sendUpdate({ html: sheetFragment(pending) }));
               const use = owner && ownsReview ? await workspaces.uses(id) : undefined;
               const callTools = owner && ownsReview ? await workspaces.callTools(owner,id) : undefined;
-              sendUpdate({ html: sheetFragment(sheet, { canReview, recheck, use, callTools }), recheck, url: "/t/" + id + "#decision" });
+              sendUpdate({ html: sheetFragment(sheet, { canReview, recheck, use, callTools, ...await reviewOptions() }), recheck, url: "/t/" + id + "#decision" });
             } catch (error) {
               sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) :
                 sheetFragment(sheet, { canReview, recheck: await core.getRecheck(id).catch(() => null) }),
@@ -383,6 +390,9 @@ export function handler(core: Core, settings: Settings) {
             return response.end();
           }
           if (!workspace && !canReview) throw new ServiceError(401, "An agent or review token is required.");
+          if (request.headers["transfer-encoding"] || Number(request.headers["content-length"]) > 0) {
+            rejectAgentHosts(z.object({ extraHosts: trialInput.shape.extraHosts }).parse(await body(request)).extraHosts);
+          }
           return json(response, 200, await workspaces.recheck(ownsReview ? owner : workspace,id));
         }
         if (get && (!action || action === ".json")) {
@@ -399,7 +409,7 @@ export function handler(core: Core, settings: Settings) {
           const use = owner && (ownsReview || workspace === owner) ? await workspaces.uses(id) : undefined;
           const callTools = owner && ownsReview && !recorded ? await workspaces.callTools(owner,id) : undefined;
           return page(response, await renderSheet(sheet, settings.github, { canReview, recorded, recheck, use, callTools,
-            agentStarted: core.recordedByAgent(id) }));
+            ...await reviewOptions(), agentStarted: core.recordedByAgent(id) }));
         }
       }
       throw new ServiceError(404, "Page not found.");

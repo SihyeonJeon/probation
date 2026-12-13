@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sheetId } from "./model.ts";
 
-export type Kind = "sheet" | "decision" | "recheck" | "workspace" | "hold" | "workspace-trial" | "switch" | "use-start" | "use-end" | "demo-change" | "host-grant";
+export type Kind = "sheet" | "decision" | "recheck" | "workspace" | "hold" | "workspace-trial" | "switch" |
+  "use-start" | "use-end" | "use-log" | "demo-change" | "host-grant" | "current-host-grant" | "trial-reopened";
+export const isMutable = (kind: Kind) =>
+  kind === "recheck" || kind === "workspace" || kind === "use-log" || kind === "current-host-grant";
 export interface EvidenceStore {
   archived?(id: string): boolean;
   recordedByAgent?(id: string): boolean;
@@ -28,7 +31,7 @@ export class FileStore implements EvidenceStore {
     const temp = join(this.root, randomUUID() + ".tmp");
     try {
       await writeFile(temp, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
-      if (kind === "recheck" || kind === "workspace") await rename(temp, path);
+      if (isMutable(kind)) await rename(temp, path);
       else await link(temp, path);
       return true;
     } catch (error) {

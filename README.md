@@ -27,6 +27,8 @@ Copy the Streamable HTTP configuration shown when you create a workspace. Give t
 
 A reviewer can allow hosts from a trial’s refusal log and rerun the same probes. That lets the package send anything it holds in the sandbox to those hosts. Approval pins the tool list and the allowed hosts used by that run.
 
+Revoking a grant clears it for future trials, while calls and rechecks under an existing approval still use the hosts it pinned.
+
 ```json
 {
   "mcpServers": {
@@ -80,6 +82,7 @@ The hosted service starts a fresh Sandcovery sandbox for each trial, recheck, an
 - Each npm call starts a fresh sandbox. One Web Fetch call took about 32 seconds including sandbox setup and cleanup.
 - This deployment keeps live state in a 24-hour runtime cache. Concurrent writes from different instances are unverified. Bundled evidence sheets are available independently of the cache.
 - This deployment verifies signed receipts through Wellknown and never submits them.
+- The demonstration endpoint answers without a credential so the sandbox and gateway can reach it, and its tool list shows whether the demonstration server has changed.
 
 ## Run locally and test
 

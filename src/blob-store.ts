@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { get, list, put, BlobPreconditionFailedError } from "@vercel/blob";
-import { findFile, type EvidenceStore, type Kind } from "./store.ts";
+import { findFile, isMutable, type EvidenceStore, type Kind } from "./store.ts";
 import { sheetId } from "./model.ts";
 
 export class BlobStore implements EvidenceStore {
@@ -21,7 +21,7 @@ export class BlobStore implements EvidenceStore {
   get<T>(kind: Kind, id: string) { return this.read<T>(kind + "-" + sheetId.parse(id) + ".json"); }
   async put(kind: Kind, id: string, value: unknown) {
     const path = kind + "-" + sheetId.parse(id) + ".json";
-    try { await this.write(path, value, kind === "recheck" || kind === "workspace"); return true; }
+    try { await this.write(path, value, isMutable(kind)); return true; }
     catch (error) {
       if (error instanceof BlobPreconditionFailedError || (error instanceof Error && /already exists/i.test(error.message))) return false;
       throw error;

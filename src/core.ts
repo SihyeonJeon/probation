@@ -86,16 +86,17 @@ export class Core {
     if (decision === "approve" && (!sheet.surface || sheet.failure || sheet.cleanup !== "destroyed")) {
       throw new ServiceError(409, "This trial has no completed surface to approve.");
     }
+    const approvedHosts = sheet.workspaceId ? sheet.reviewerHosts ?? [] : sheet.extraHosts;
     const value: Decision = { decision, at: new Date().toISOString(),
       hash: decision === "approve" ? sheet.surface!.hash : null, note,
-      ...(decision === "approve" && sheet.extraHosts.length ? { extraHosts: sheet.extraHosts } : {}) };
+      ...(decision === "approve" && approvedHosts.length ? { extraHosts: approvedHosts } : {}) };
     if (!await this.options.store.put("decision", id, value)) throw new ServiceError(409, "This trial already has a decision.");
     return value;
   }
   async getRecheck(id: string) {
     return this.options.store.get<Recheck>("recheck", id);
   }
-  async recheck(id: string, update?: (pending: Pending) => void, baseline?: Tool[]) {
+  async recheck(id: string, update?: (pending: Pending) => void, baseline?: Tool[], pinnedHosts?: string[]) {
     const pinned = await this.options.store.get<Sheet>("sheet", id);
     const decision = await this.options.store.get<Decision>("decision", id);
     if (!pinned?.target || decision?.decision !== "approve" || !decision.hash) {
@@ -106,10 +107,10 @@ export class Core {
     const approvedHash = sha(normalize(approvedTools));
     const { execution } = this.begin({
       candidateId: pinned.candidateId, target: pinned.target, need: pinned.need,
-      extraHosts: (decision.extraHosts ?? pinned.extraHosts).filter(host => !pinned.reviewerHosts?.includes(host)), calls,
+      extraHosts: pinnedHosts ? [] : (decision.extraHosts ?? pinned.extraHosts).filter(host => !pinned.reviewerHosts?.includes(host)), calls,
     }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }), false,
       { candidateId: pinned.candidateId, target: pinned.target, name: pinned.candidate.untrustedData.name ?? pinned.candidateId },
-      pinned.workspaceId, approvedTools, { recheck: true, reviewerHosts: pinned.reviewerHosts });
+      pinned.workspaceId, approvedTools, { recheck: true, reviewerHosts: pinnedHosts ?? pinned.reviewerHosts });
     const trial = await execution;
     const result = {
       trial, approvedHash, approvedTools,
