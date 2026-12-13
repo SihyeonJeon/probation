@@ -17,12 +17,20 @@ type DriftGroup = {
   publishers: Record<string,number>; hours: Interval; refusedCompared?: number; refusedChanged?: number;
   rechecks: { sampled: number; flippedBack: number; repeatedChange: number; differentAgain: number; unavailable: number };
 };
+type RemoteChange = {
+  id: string; endpoint: string; beforeAt: string; afterAt: string; repeatedAt: string; hoursBetween: number; tools: number;
+  beforeHash: string; afterHash: string; repeatedHash: string;
+  untrustedData: { name: string; handle: string;
+    changes: { name: string; before: number; after: number; addedProperties: string[] }[];
+    retrieveContext: { before: string; after: string } };
+};
 type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
     parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
   publisherExclusion?: { npmScope: string; remoteHost: string;
     tools: { different: number; compared: number }; refused: { targets: number; observed: number } };
+  remoteChange?: RemoteChange;
   drift?: { dateKst: string; hours: Interval; groups: Record<"npm" | "remote",DriftGroup> };
   npmFollowUp?: { dateKst: string; count: number; proxyObserved: number; watchComplete: number;
     refusedTargets: number; attempts: number; opened: number; truncated: number;
@@ -118,6 +126,7 @@ function recentFinding(sheet: Sheet) {
   return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
 const homeRecordId = "74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
+export const remoteChangePath = "/survey/changed/pg-ddx-io";
 const observationScope = "Wellknown observes a read-only handshake and does not invoke tools. Probation runs the server and reports what happened next.";
 const signedReceiptPath = (sheet: Sheet) =>
   "signed" in sheet.receipt && sheet.receipt.signed ? "/t/" + attr(sheet.id) + "/receipt.json" : undefined;
@@ -155,6 +164,7 @@ function homeStats(report: Survey) {
 }
 
 export async function renderHome(core: Core, host: string, github?: string) {
+  const report = await survey();
   const sample = core.archived(homeRecordId) ? await core.get(homeRecordId) : null;
   let recordedCard = "";
   if (sample?.state === "finished") {
@@ -162,10 +172,14 @@ export async function renderHome(core: Core, host: string, github?: string) {
     const receiptPath = signedReceiptPath(sample);
     if (receiptPath) findings.push(findingLine("Signed in Wellknown's receipt format.",
       '<a href="' + receiptPath + '">Receipt JSON</a>',""));
+    const change = report?.remoteChange;
+    const changeNote = change ? '<p class="note">Changed overnight: a PostgreSQL mail-search server rewrote ' +
+      change.untrustedData.changes.length + " of its " + change.tools + " tool descriptions and added a parameter within " +
+      Math.ceil(change.hoursBetween) + ' hours. <a href="' + remoteChangePath + '">See the difference</a></p>' : "";
     recordedCard = '<aside class="card"><p class="facts">Recorded trial · ' + escape(sheetName(sample)) +
       (sample.target && sample.target.kind !== "remote" ? " " + escape(sample.target.version) : "") + " · " +
       escape(sample.startedAt.slice(0,10)) + '</p>' + findingsList(findings) +
-      '<p class="note"><a href="/t/' + attr(sample.id) + '">Open this sheet</a></p></aside>';
+      '<p class="note"><a href="/t/' + attr(sample.id) + '">Open this sheet</a></p>' + changeNote + "</aside>";
   }
   const recent = await core.list();
   const names = new Map(recent.filter(sheet => sheet.candidate.untrustedData.name).map(sheet => [sheet.candidateId, sheetName(sheet)]));
@@ -182,7 +196,6 @@ export async function renderHome(core: Core, host: string, github?: string) {
   }));
   const trials = rows.length ? '<h2 id="trials">Recent trials</h2>' +
     table(["Candidate", "Need", "Finding", "Decision", "Run time"], rows.join(""), "Run time") : "";
-  const report = await survey();
   return template("home", { endpoint: escape(host + "/mcp"), recordedCard,
     stats: report ? homeStats(report) : "", trials, github: gitHub(github) });
 }
@@ -381,6 +394,28 @@ export async function renderSurvey(github?: string) {
     publisherNote: disclosure ? '<p class="note">' + escape(disclosure) + '</p>' : "",
     observationScope: escape(observationScope),
     drift: report.drift ? driftSection(report.drift,report.publisherExclusion?.remoteHost) : "", candidates, github: gitHub(github) });
+}
+
+export async function renderRemoteChange(github?: string) {
+  const change = (await survey())?.remoteChange;
+  if (!change) return null;
+  const { name, handle, changes, retrieveContext } = change.untrustedData;
+  const rows = changes.map(tool => '<tr>' + cell("Tool",quote(tool.name),"mono") +
+    cell("Before (characters)",String(tool.before),"num") + cell("After (characters)",String(tool.after),"num") +
+    cell("Input schema",tool.addedProperties.length ? "Added " + andList(tool.addedProperties.map(quote)) : "Unchanged") + '</tr>');
+  const content = '<h1 class="sheet">Tool descriptions changed at pg.ddx.io</h1>' +
+    '<p class="facts"><a href="' + escape(recordLink(handle,change.id)) + '">' + escape(name) + '</a> · ' + quote(change.endpoint) + '</p>' +
+    '<p class="how">The server listed ' + change.tools + " tools at " + utc(change.beforeAt) + " and again at " +
+    utc(change.afterAt) + ", " + change.hoursBetween.toFixed(1) + " hours later. The tool names stayed the same. A third listing at " +
+    utc(change.repeatedAt) + " returned the newer tool-list hash.</p>" +
+    heading("Changed tools") + table(["Tool","Before (characters)","After (characters)","Input schema"],rows.join(""),
+      ["Before (characters)","After (characters)"]) +
+    '<p class="how">Tool descriptions are text an agent may read as instructions, and these listings give no evidence of bad intent or a notice to anyone who approved the earlier text.</p>' +
+    '<p class="how">With the December 12 tool list approved, Probation would have refused the next call that saw the newer list and held the server for review, naming all seven changed tools.</p>' +
+    heading("retrieve_context descriptions", "Third-party text shown as data.") +
+    '<p class="facts">Before · ' + utc(change.beforeAt) + '</p><pre class="connect">' + escape(retrieveContext.before) + '</pre>' +
+    '<p class="facts">After · ' + utc(change.afterAt) + '</p><pre class="connect">' + escape(retrieveContext.after) + '</pre>';
+  return template("sheet", { content, github: gitHub(github) });
 }
 
 export async function renderFind(need: string, github?: string, recorded: Sheet[] = [], signOffer?: (offer: Offer) => string) {

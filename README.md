@@ -93,6 +93,8 @@ The @pipeworx npm scope and gateway.pipeworx.io count as one publisher. It accou
 
 Wellknown observes a read-only handshake and does not invoke tools. Probation runs the server and reports what happened next.
 
+The PostgreSQL mail-search server at pg.ddx.io listed 131 tools in both runs, 21.6 hours apart, with seven changed descriptions and a new `format` input on `get_thread` in the later listing. A third listing returned the new tool-list hash again. [See the difference](https://probation-mcp.vercel.app/survey/changed/pg-ddx-io)
+
 ## Wellknown and Sandcovery
 
 Probation uses Wellknown search and resolve to find candidates and reads the index's observed tool lists for comparison. It signs trial receipts in Wellknown's format and calls `/receipts/verify` so Wellknown can check the signature against the published requester key. [Probation's claimed Wellknown record](https://wellknown.network/agents/probation).

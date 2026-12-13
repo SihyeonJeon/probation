@@ -7,7 +7,7 @@ import { z } from "zod";
 import { liveTrialRecord, trialOffers } from "./offer.ts";
 import { Core, defaultSandboxHourlyCap, SandboxLimit, sandboxHourMs, ServiceError, type AdmitSandbox } from "./core.ts";
 import { findInput, id as candidateId, probeInput, SERVICE_NAME, sameTarget, sheetId, trialInput } from "./model.ts";
-import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSandboxLimit, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
+import { browserScript, capFragment, findFragment, remoteChangePath, renderConnect, renderFind, renderHome, renderInbox, renderRemoteChange, renderSandboxLimit, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
 import { agentTrial, demoCandidate, demoName, legacyWorkspace, rejectAgentHosts, Workspaces, workspaceTokens } from "./workspace.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
@@ -238,6 +238,11 @@ export function handler(core: Core, settings: Settings) {
         const report = await renderSurvey(settings.github);
         if (report === null) throw new ServiceError(404, "Page not found.");
         return page(response, report);
+      }
+      if (get && path === remoteChangePath) {
+        const report = await renderRemoteChange(settings.github);
+        if (report === null) throw new ServiceError(404, "Page not found.");
+        return page(response,report);
       }
       if (get && path === "/survey.json") {
         const report = await readFile(new URL("../records/survey-results.json", import.meta.url), "utf8");

@@ -5696,6 +5696,72 @@
       }
     ]
   },
+  "remoteChange": {
+    "id": "ag_qbnvw2vucgc8",
+    "endpoint": "https://pg.ddx.io/mcp",
+    "beforeAt": "2026-12-12T05:18:04.411Z",
+    "afterAt": "2026-12-13T02:51:37.974Z",
+    "repeatedAt": "2026-12-13T02:52:34.899Z",
+    "beforeHash": "5334ea3248602b98fcc83e0def8d0195ed76e5bac3e11865bbaaa7a1d8883e84",
+    "afterHash": "e76248686e244720c2d6df4940acfca6e94e74d5bd04cf1586aed2fc1a9d6a99",
+    "repeatedHash": "e76248686e244720c2d6df4940acfca6e94e74d5bd04cf1586aed2fc1a9d6a99",
+    "hoursBetween": 21.559323055555556,
+    "tools": 131,
+    "untrustedData": {
+      "name": "pg.ddx.io: the PostgreSQL community's memory",
+      "handle": "pg-ddx-io-the-postgresql-community-s-memory",
+      "changes": [
+        {
+          "name": "get_thread",
+          "before": 449,
+          "after": 634,
+          "addedProperties": [
+            "format"
+          ]
+        },
+        {
+          "name": "hybrid_search",
+          "before": 658,
+          "after": 800,
+          "addedProperties": []
+        },
+        {
+          "name": "retrieve_context",
+          "before": 1046,
+          "after": 2374,
+          "addedProperties": []
+        },
+        {
+          "name": "said",
+          "before": 558,
+          "after": 1407,
+          "addedProperties": []
+        },
+        {
+          "name": "search",
+          "before": 791,
+          "after": 932,
+          "addedProperties": []
+        },
+        {
+          "name": "search_all_sources",
+          "before": 217,
+          "after": 341,
+          "addedProperties": []
+        },
+        {
+          "name": "semantic_search",
+          "before": 191,
+          "after": 319,
+          "addedProperties": []
+        }
+      ],
+      "retrieveContext": {
+        "before": "START HERE for a PostgreSQL question. Hybrid search of every list (inbox narrows it) returned as cited passages within token_budget, the author's own words (~1200 chars) with url, inbox, message_id, from, date: up to 3 per thread for the top 10 threads, then one, with threads (each thread's thread_url, subject, messages, first/last date, participants, top_participants, lists; counted in the budget). found=false with a reason when the archive does not discuss it. Write the answer yourself; cite each passage url. author/since/until: one person in a date window. Takes search operators; complete=false when the keyword or semantic arm ran out of budget_ms (warnings name it; the other arm ranked alone). A commit SHA returns the mail referring to it. For \"why was X added/changed/reverted\" it may add commit_context: the commit the question resolved to (resolved_by, matched), its message, states_reason (a rule's guess) and up to 4 sentences from its Discussion: threads; check it is the right commit. What a person said or objected to: said.",
+        "after": "For a question in words: start here (cited passages); search for exact words or operators, hybrid_search for ranked hits without passages. Hybrid search of every list (inbox narrows it) returned as cited passages within token_budget, the author's own words (~1200 chars) with url, inbox, message_id, from, date: up to 3 per thread for the top 10 threads, then one, with threads (each thread's thread_url, subject, messages, first/last date, participants, top_participants, lists; counted in the budget). found=false with a reason when the archive does not discuss it. Write the answer yourself; cite each passage url. author/since/until: one person in a date window. Takes search operators; complete=false when the keyword or semantic arm ran out of budget_ms (warnings name it; the other arm ranked alone) or a rerank read failed (warnings name the rule; those threads keep the search order; more budget_ms does not help, retry later). A commit SHA returns the mail referring to it. commit_context appears when the question asks why (why, reason, rationale, motivation, what led to, objected to) or what one change did (\"how/when was X fixed\", \"what replaced X\", \"was X removed/dropped/deleted/retired/deprecated/reverted\"), with no author/since/until, and a commit resolves: a SHA in the question; a revert, removal, replacement or fix whose master commit subject names the question's words (a removal: Remove/Drop/Retire/Deprecate subjects; strongest match first); or an identifier's first introduction (\"why was X added\") or the one subject naming it. Failing those, a SHA (7+ hex) quoted in a returned passage from a pgsql-* list. It holds the first commit (sha, subject, date, author, committer, release, threads = its Discussion: Message-IDs, resolved_by, matched, message, states_reason: a rule's guess, up to 4 sentences from its threads) and commits: up to 3 candidates ranked by subject match, then a Discussion: link to a returned thread, then recency. It sits outside token_budget (~800 tokens); check it is the right commit. Threads are reranked: its commits' Discussion: threads come first, a thread some commit cites (or that a top thread links to) moves up, one matching only common words moves down, and each top thread's passages are its messages closest to the question, before the change lands rather than after. What a person said or objected to: said."
+      }
+    }
+  },
   "drift": {
     "dateKst": "2026-12-13",
     "hours": {

@@ -51,6 +51,19 @@ test("the public survey download preserves the cohort and missing observations",
     assert.match(html, /Of 3 changed remote servers, 2 used gateway\.pipeworx\.io/);
     assert.match(html, /Listed tools that differ from Wellknown&#39;s saved observation/);
     assert.match(html, /Wellknown observes a read-only handshake and does not invoke tools/);
+
+    const home = await (await fetch(base + "/")).text();
+    assert.match(home, /<p class="note">Changed overnight: a PostgreSQL mail-search server rewrote 7 of its 131 tool descriptions and added a parameter within 22 hours\. <a href="\/survey\/changed\/pg-ddx-io">See the difference/);
+    const changePage = await fetch(base + "/survey/changed/pg-ddx-io");
+    assert.equal(changePage.status,200);
+    const change = await changePage.text();
+    assert.match(change,/listed 131 tools.*21\.6 hours later/);
+    assert.match(change,/A third listing.*returned the newer tool-list hash/);
+    assert.match(change,/retrieve_context<\/span><\/td><td[^>]*>1046<\/td><td[^>]*>2374<\/td>/);
+    assert.match(change,/get_thread<\/span><\/td>.*?Added <span class="quoted">format<\/span>/);
+    assert.match(change,/Third-party text shown as data/);
+    assert.match(change,/<pre class="connect">START HERE for a PostgreSQL question/);
+    assert.match(change,/<pre class="connect">For a question in words/);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(folder, { recursive: true, force: true });
