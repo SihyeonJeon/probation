@@ -118,6 +118,8 @@ function recentFinding(sheet: Sheet) {
   return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
 const homeRecordId = "74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
+const signedReceiptPath = (sheet: Sheet) =>
+  "signed" in sheet.receipt && sheet.receipt.signed ? "/t/" + attr(sheet.id) + "/receipt.json" : undefined;
 
 function publisherDisclosure(report: Survey) {
   const scope = report.publisherExclusion;
@@ -152,11 +154,17 @@ function homeStats(report: Survey) {
 
 export async function renderHome(core: Core, host: string, github?: string) {
   const sample = core.archived(homeRecordId) ? await core.get(homeRecordId) : null;
-  const recordedCard = sample?.state === "finished"
-    ? '<aside class="card"><p class="facts">Recorded trial · ' + escape(sheetName(sample)) +
+  let recordedCard = "";
+  if (sample?.state === "finished") {
+    const { findings } = sheetFindings(sample);
+    const receiptPath = signedReceiptPath(sample);
+    if (receiptPath) findings.push(findingLine("Signed in Wellknown's receipt format.",
+      '<a href="' + receiptPath + '">Receipt JSON</a>',""));
+    recordedCard = '<aside class="card"><p class="facts">Recorded trial · ' + escape(sheetName(sample)) +
       (sample.target && sample.target.kind !== "remote" ? " " + escape(sample.target.version) : "") + " · " +
-      escape(sample.startedAt.slice(0,10)) + '</p>' + sheetFindings(sample).markup +
-      '<p class="note"><a href="/t/' + attr(sample.id) + '">Open this sheet</a></p></aside>' : "";
+      escape(sample.startedAt.slice(0,10)) + '</p>' + findingsList(findings) +
+      '<p class="note"><a href="/t/' + attr(sample.id) + '">Open this sheet</a></p></aside>';
+  }
   const recent = await core.list();
   const names = new Map(recent.filter(sheet => sheet.candidate.untrustedData.name).map(sheet => [sheet.candidateId, sheetName(sheet)]));
   const rows = await Promise.all(recent.map(async sheet => {
@@ -641,7 +649,7 @@ function sheetFindings(sheet: Sheet, currentGrant?: string[], hold?: Hold) {
     finding("Remote endpoint: no process ran in the sandbox, so file reads and refused connections do not apply.", "", "");
   }
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
-  return {markup: findingsList(findings), fetch};
+  return {findings, fetch};
 }
 
 export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
@@ -650,7 +658,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const indexed = observed?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
-  const { markup: findings, fetch } = sheetFindings(sheet, view.grantedHosts, view.hold);
+  const { findings, fetch } = sheetFindings(sheet, view.grantedHosts, view.hold);
   const changed = new Map(sheet.difference?.changed.map(tool => [tool.name,tool.fields]));
   const refused = sheet.network.refused;
   const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
@@ -663,6 +671,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   const estimate = sheet.providerFacts?.estimatedMicroUsd;
   const cost = sheet.provider === "Sandcovery" && typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0
     ? ' · <a href="https://www.sandcovery.com/docs/billing#what-you-pay">Rate-card estimate $' + (estimate / 1_000_000).toFixed(6) + '</a>' : "";
+  const receiptPath = signedReceiptPath(sheet);
   const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
     " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
@@ -670,7 +679,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     " · " + seconds(sheet.timeline.sandboxMs) + (sheet.cleanup === "destroyed" ? " · sandbox destroyed" : "") + cost + '</p>' +
     '<p class="facts">' + (sheet.need ? "need: " + escape(sheet.need) + " · " : "") +
     '<a href="' + escape(recordLink(sheet.candidate.untrustedData.handle, sheet.candidateId)) + '">Wellknown record</a> · ' +
-    '<a href="/t/' + attr(sheet.id) + '.json">this sheet as JSON</a></p>';
+    '<a href="/t/' + attr(sheet.id) + '.json">this sheet as JSON</a>' +
+    (receiptPath ? ' · <a href="' + receiptPath + '">signed receipt</a>' : "") + '</p>';
   const toolsTable = table(["Tool", "In the index", "In the sandbox"], tools.map(tool => {
     const listed = indexed.some(item => item.name === tool);
     const found = actual.some(item => item.name === tool);
@@ -736,7 +746,11 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const needsProbe = sheet.workspaceId && !sheet.decision && !view.recorded && !canApproveSheet(sheet) &&
     !sheet.calls.items.some(call => probeSucceeded(call.status));
-  const content = head + findings +
+  const verify = receiptPath && (view.recorded || !sheet.workspaceId) ?
+    '<p class="how">Verify this receipt at Wellknown.</p><pre class="connect">' +
+    escape("curl -fsS " + new URL(receiptPath,sheet.publicUrl).href +
+      " | curl -fsS -H 'Content-Type: application/json' --data-binary @- https://wellknown.network/api/v1/receipts/verify") + '</pre>' : "";
+  const content = head + verify + findingsList(findings) +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">' + (needsProbe
       ? "Approval needs a trial with a probe call. Ask your agent to run the trial again."
       : "Approving pins this tool surface. A later recheck reports any change to it.") + '</p>' : "") +

@@ -42,6 +42,15 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   const base = "http://127.0.0.1:" + address.port;
   const home = await (await fetch(base+"/")).text();
   assert.match(home,/<p class="presets"><a href="\/live-trial">Run a live trial now: no account, about 25 seconds<\/a><\/p>\s*<p class="presets">Or start from one:/);
+  const receiptTrial = "/t/74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
+  assert.ok(home.includes("Signed in Wellknown's receipt format. <a href=\""+receiptTrial+"/receipt.json\">Receipt JSON"));
+  const body = await (await fetch(base+receiptTrial+".json")).json();
+  const proof = await fetch(base+receiptTrial+"/receipt.json");
+  assert.equal(proof.status,200);
+  assert.deepEqual(await proof.json(),body.receipt.signed);
+  const receiptPage = await (await fetch(base+receiptTrial)).text();
+  assert.match(receiptPage,/signed receipt<\/a><\/p><p class="how">Verify this receipt at Wellknown\./);
+  assert.match(receiptPage,/--data-binary @- https:\/\/wellknown\.network\/api\/v1\/receipts\/verify/);
   const recent = home.split('<h2 id="trials">')[1];
   assert.ok(recent);
   assert.doesNotMatch(recent,/<td[^>]*>\s*<\/td>/);
@@ -71,6 +80,7 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   const saved = await (await fetch(base+final.url+".json")).json();
   assert.equal(saved.index.reference,"recorded");
   assert.equal(saved.receipt.state,"not_requested");
+  assert.equal((await fetch(base+final.url+"/receipt.json")).status,404);
   assert.equal(saved.cleanup,"destroyed");
   assert.doesNotMatch(final.html,/Rate-card estimate/);
   const recorded = await (await fetch(base+"/t/"+liveTrialRecord)).text();

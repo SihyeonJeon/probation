@@ -340,7 +340,7 @@ export function handler(core: Core, settings: Settings) {
         }
         return response.end();
       }
-      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call|\/allow-hosts|\/reopen-trials|\/revoke-hosts)?$/.exec(path);
+      const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/receipt\.json|\/decision|\/recheck|\/call|\/allow-hosts|\/reopen-trials|\/revoke-hosts)?$/.exec(path);
       if (match) {
         const id = sheetId.parse(match[1]);
         back = "/t/" + id;
@@ -420,12 +420,18 @@ export function handler(core: Core, settings: Settings) {
             canReview ? admitSandbox : undefined);
           return wantsPage ? redirect(response,back + "#decision") : json(response,200,recheck);
         }
-        if (get && (!action || action === ".json")) {
+        if (get && (!action || action === ".json" || action === "/receipt.json")) {
           const sheet = current;
           if (!sheet) throw new ServiceError(404, "Trial not found.");
           if (owner && owner !== legacyWorkspace && !ownsReview && workspace !== owner) {
-            if (path.startsWith("/api/") || action === ".json") throw new ServiceError(404, "Trial not found.");
+            if (path.startsWith("/api/") || action) throw new ServiceError(404, "Trial not found.");
             return page(response,await renderInbox(null,settings.github));
+          }
+          if (action === "/receipt.json") {
+            if (sheet.state !== "finished" || !("signed" in sheet.receipt) || !sheet.receipt.signed) {
+              throw new ServiceError(404, "Signed receipt not found.");
+            }
+            return json(response,200,sheet.receipt.signed);
           }
           if (path.startsWith("/api/") || action === ".json") return json(response, 200, sheet);
           if (sheet.state === "running") response.setHeader("Refresh", "2");
