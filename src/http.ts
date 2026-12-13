@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { trialOffers } from "./offer.ts";
+import { liveTrialRecord, trialOffers } from "./offer.ts";
 import { Core, defaultSandboxHourlyCap, SandboxLimit, sandboxHourMs, ServiceError, type AdmitSandbox } from "./core.ts";
-import { findInput, id as candidateId, probeInput, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
+import { findInput, id as candidateId, probeInput, SERVICE_NAME, sameTarget, sheetId, trialInput } from "./model.ts";
 import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSandboxLimit, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
 import { agentTrial, demoCandidate, demoName, legacyWorkspace, rejectAgentHosts, Workspaces, workspaceTokens } from "./workspace.ts";
 
@@ -144,6 +144,10 @@ export function handler(core: Core, settings: Settings) {
   const starts: number[] = [];
   const secret = settings.offerSecret ?? randomBytes(32).toString("hex");
   const offers = trialOffers(secret);
+  const liveReference = async () => {
+    const sheet = core.archived(liveTrialRecord) ? await core.get(liveTrialRecord) : null;
+    return sheet?.state === "finished" && sheet.target ? sheet : undefined;
+  };
   const origin = new URL(settings.publicUrl);
   const tokens = workspaceTokens(secret);
   const workspaces = new Workspaces(core, settings.npmEnabled, settings.remote);
@@ -248,18 +252,34 @@ export function handler(core: Core, settings: Settings) {
       }
       if (get && (path === "/find" || path === "/api/find")) {
         const input = findInput.parse({ need: url.searchParams.get("need"), limit: 6 });
-        if (path === "/find") return page(response, await renderFind(input.need, settings.github));
+        if (path === "/find") {
+          const ids = [liveTrialRecord,...core.workspaceStore.recordedRows?.() ?? []];
+          const examples = (await Promise.all(ids.filter(id => core.archived(id)).map(id => core.get(id))))
+            .filter(sheet => sheet?.state === "finished");
+          return page(response, await renderFind(input.need, settings.github,examples,offers.sign));
+        }
         if (url.searchParams.get("stream") !== "1") return json(response, 200, await core.find(input.need, input.limit));
         const sendUpdate = stream(response);
         const offerToken = offers.sign;
-        const finished = await core.find(input.need, input.limit, data => sendUpdate({ html: findFragment(input.need, data, offerToken) }));
-        sendUpdate({ html: findFragment(input.need, finished, offerToken) });
+        const finished = await core.find(input.need, input.limit, data => {
+          if (data.candidates.length) sendUpdate({ html: findFragment(input.need, data, offerToken) });
+        });
+        if (finished.state === "ok" ? finished.candidates.length : finished.lastSaved?.data.candidates.length) {
+          sendUpdate({ html: findFragment(input.need, finished, offerToken) });
+        } else sendUpdate({ message: finished.state === "ok" ? "The index returned no candidates." : finished.message });
         return response.end();
       }
       if (post && path === "/api/trials") {
         if (!workspace) throw new ServiceError(401, "An agent token is required.");
         const trial = await workspaces.trial(workspace,trialInput.parse(await body(request)));
         return json(response,trial.state === "already approved" ? 200 : 201,trial);
+      }
+      if (get && path === "/live-trial") {
+        const reference = await liveReference();
+        if (!reference?.target) throw new ServiceError(404, "Recorded trial not found.");
+        const offer = {candidateId:reference.candidateId, name:reference.candidate.untrustedData.name ?? reference.candidateId,
+          need:reference.need,target:reference.target,featured:true as const};
+        return page(response,await renderTrialStart(offer,offers.sign(offer),[],settings.github));
       }
       if (get && path === "/trial") {
         const id = candidateId.parse(url.searchParams.get("candidate"));
@@ -272,8 +292,12 @@ export function handler(core: Core, settings: Settings) {
         const payload = z.object({ offer: z.string() }).parse(await body(request));
         const offer = offers.read(payload.offer);
         if (!offer) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
+        const reference = offer.featured ? await liveReference() : undefined;
+        if (offer.featured && (!reference || reference.candidateId !== offer.candidateId || !sameTarget(reference.target,offer.target))) {
+          throw new ServiceError(404, "Recorded trial not found.");
+        }
         const input = { candidateId: offer.candidateId, need: offer.need, target: offer.target };
-        const calls = settings.publicProbes?.[input.candidateId] ?? [];
+        const calls = reference ? [] : settings.publicProbes?.[input.candidateId] ?? [];
         const extraHosts = !browserWorkspace && calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
         const wantsJson = request.headers.accept?.includes("application/json");
         back = settings.sampleId ? "/t/" + settings.sampleId : "/inbox";
@@ -283,8 +307,8 @@ export function handler(core: Core, settings: Settings) {
           const update: NonNullable<Parameters<Core["begin"]>[2]> = progress => {
             sendUpdate?.({ html: sheetFragment(progress) });
           };
-          const visitor = !browserWorkspace && !trialAllowed && !reviewerAllowed;
-          if (browserWorkspace) {
+          const visitor = !!reference || !browserWorkspace && !trialAllowed && !reviewerAllowed;
+          if (browserWorkspace && !reference) {
             if (!wantsJson && !wantsPage) sendUpdate = stream(response);
             const sheet = await workspaces.trial(browserWorkspace,trial,{browser:{offer,update},admit:admitSandbox});
             sendUpdate ??= stream(response);
@@ -295,7 +319,7 @@ export function handler(core: Core, settings: Settings) {
               sendUpdate({ html: sheetFragment(approved,{canReview:true,use,callTools,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
             } else sendUpdate({ html: sheetFragment(sheet,{canReview:true,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
           } else {
-            const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer,undefined,undefined,{admit:admitSandbox});
+            const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer,undefined,undefined,{admit:admitSandbox,reference});
             if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
             if (!wantsJson && !wantsPage) {
               sendUpdate = stream(response);
@@ -307,7 +331,11 @@ export function handler(core: Core, settings: Settings) {
           }
         } catch (error) {
           if (wantsJson || wantsPage) throw error;
-          (sendUpdate ?? stream(response))({ html: message(error).status === 429 ?
+          sendUpdate ??= stream(response);
+          if (reference && error instanceof SandboxLimit) {
+            const note = error.reason === "hourly" ? "Live runs are at their hourly limit." : "All live sandbox slots are in use.";
+            sendUpdate({ html:'<p class="note">' + note + '</p>' + sheetFragment(reference,{recorded:true}), url:"/t/"+reference.id });
+          } else sendUpdate({ html: message(error).status === 429 ?
             capFragment(back,error instanceof SandboxLimit ? error : undefined) : "<p>The trial could not be completed.</p>" });
         }
         return response.end();

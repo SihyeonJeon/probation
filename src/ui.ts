@@ -360,9 +360,20 @@ export async function renderSurvey(github?: string) {
   return template("survey", { count: String(sample.count), method: escape(method), totals, followUp, drift: report.drift ? driftSection(report.drift) : "", candidates, github: gitHub(github) });
 }
 
-export async function renderFind(need: string, github?: string) {
+export async function renderFind(need: string, github?: string, recorded: Sheet[] = [], signOffer?: (offer: Offer) => string) {
+  const examples = [...new Map(recorded.filter(sheet => sheet.target).map(sheet => [sheet.candidateId,sheet])).values()];
+  const matches = (sheet: Sheet) => Number(sheet.need?.toLowerCase() === need.toLowerCase());
+  const rows = examples.sort((a,b) => matches(b) - matches(a)).map(sheet => {
+    const token = signOffer?.({candidateId:sheet.candidateId, need, name:sheetName(sheet).slice(0,200), target:sheet.target!});
+    const link = token ? "/trial?" + new URLSearchParams({candidate:sheet.candidateId,offer:token}) : undefined;
+    return "<tr>" + cell("Candidate", quote(sheetName(sheet))) + cell("Runs as", escape(status(sheet))) +
+      cell("Recorded trial", '<a href="/t/' + attr(sheet.id) + '">Open sheet</a>') +
+      cell("Trial", link ? '<a href="' + escape(link) + '">Run a trial</a>' : "") + "</tr>";
+  }).join("");
   return template("find", { need: escape(need), github: gitHub(github),
-    discovery: '<p class="facts" data-wait>Waiting for the index. <span>0 s</span></p>' });
+    discovery: '<p class="facts" data-wait>Waiting for the index. <span>0 s</span></p>' +
+      (rows ? heading("Recorded candidates", "Examples shown while the index searches.") +
+        table(["Candidate","Runs as","Recorded trial","Trial"],rows,undefined,"candidates") : "") });
 }
 
 export function findFragment(need: string, data: Awaited<ReturnType<Core["find"]>>, signOffer: (offer: Offer) => string) {
@@ -704,7 +715,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   if (sheet.failure) timeline.push(stageRow(failureSentence(sheet.failure, sheet.untrustedData?.diagnostic),
     Math.max(end, sheet.timeline.stages.find(stage => stage.name === sheet.failure?.stage)?.ms ?? 0), "failed"));
   if (sheet.cleanup === "destroyed") timeline.push(stageRow("Sandbox destroyed", sheet.timeline.stages.findLast(stage => stage.name === "destroyed")?.ms ?? sheet.timeline.sandboxMs));
-  const receipt = sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
+  const receipt = "hash" in sheet.receipt && sheet.receipt.hash ? '<p class="mono">sha256 ' + hashShort(sheet.receipt.hash) + " · " +
     (sheet.receipt.state === "verified" ? "signature verified by Wellknown" : sheet.receipt.state === "verification_timeout"
       ? "Signed. Wellknown did not answer the verification request within 30 s." : "signature not verified by Wellknown") +
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
@@ -716,7 +727,8 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
       : "Approving pins this tool surface. A later recheck reports any change to it.") + '</p>' : "") +
     decision(sheet, view) + hostReview(sheet, view) + reviewControls(sheet.id, view) +
     (view.use ? useTable(sheet.id, view.use, view.callTools) : "") +
-    heading("Tools", "Index column: Wellknown’s observation" + (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
+    heading("Tools", "Index column: Wellknown’s " + (sheet.index.reference ? "saved observation" : "observation") +
+      (observed?.lastSeenAt ? " on " + utc(observed.lastSeenAt) : "") +
       ". Sandbox column: tools/list answered inside this trial.") + toolsTable +
     heading("Calls", "Probe calls chosen by the caller. Results are third-party text.") + calls +
     heading("Hosts contacted", sheet.network.method) + hosts + refusedTable +

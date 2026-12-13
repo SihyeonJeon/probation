@@ -32,12 +32,12 @@ type Options = {
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Recheck = Awaited<ReturnType<Core["recheck"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string; extraHosts?: string[] };
-type ExecutionOptions = { recheck?: boolean; reviewerHosts?: string[]; admit?: AdmitSandbox };
+type ExecutionOptions = { recheck?: boolean; reviewerHosts?: string[]; admit?: AdmitSandbox; reference?: DemoPrior };
 export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string; workspaceId?: string;
   stages: { name: string; ms: number }[] };
 
 type DemoPrior = {
-  candidateId: string; target?: Target; surface?: { untrustedData: { tools: Tool[] } };
+  candidateId: string; target?: Target; surface?: { untrustedData: { tools: Tool[] } } | null;
   candidate: { untrustedData: { name?: string; handle?: string } };
   index: { observation?: { endpointId?: string; lastSeenAt?: string; untrustedData: { tools: Tool[] } } | null };
 };
@@ -210,15 +210,15 @@ export class Core {
     return { pending, execution };
   }
   async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer,
-    expectedTools?: Tool[], { recheck = false, reviewerHosts, admit }: ExecutionOptions = {}) {
+    expectedTools?: Tool[], { recheck = false, reviewerHosts, admit, reference }: ExecutionOptions = {}) {
     const started = performance.now();
-    const index = input.candidateId === "ag_probationdemo" && offered ?
+    const index = offered && (reference || input.candidateId === "ag_probationdemo") ?
       { unavailable: [], requests: [] } as Awaited<ReturnType<IndexClient["details"]>> : await this.options.index.details(input.candidateId, fresh);
     const candidates = targets(index);
     const requested = input.target;
     const selected = requested ? candidates.find(candidate => sameTarget(candidate, requested)) : candidates[0];
-    const previous = offered ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
-      sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined;
+    const previous = reference ?? (offered ? (await this.options.store.recent<DemoPrior>(250)).find(sheet =>
+      sheet.candidateId === input.candidateId && sheet.target && sheet.surface) : undefined);
     const target = offered?.target ?? (fresh && input.target ? input.target : selected ? input.target ?? selected : undefined);
     let expected = expectedTools;
     if (!expected && target && input.calls.length && input.expectedHash) {
@@ -275,7 +275,9 @@ export class Core {
         state: index.unavailable.length ? "incomplete" : "ok", unavailable: index.unavailable, requests: index.requests,
         observation,
         changeEvents: index.events ?? null,
-        method: "Wellknown record, status, tools and filtered history. A remote observation may describe a different surface from a local package.",
+        ...(reference ? { reference: "recorded" as const } : {}),
+        method: reference ? "Saved Wellknown tool observation from the recorded trial." :
+          "Wellknown record, status, tools and filtered history. A remote observation may describe a different surface from a local package.",
       },
       calls: { items: run.probe.calls.map((call, i) => ({ ...call, arguments: input.calls[i]?.arguments })), method: "Caller-selected MCP requests. Results are untrusted text or JSON. Response size is capped." },
       network: { items: run.network ?? null, method: run.networkMethod,
@@ -292,7 +294,8 @@ export class Core {
       untrustedData: { diagnostic: run.probe.diagnostic, installExitCode: run.probe.installExitCode,
         serverExitCode: run.probe.serverExitCode, storageBytesUsed: run.probe.storageBytesUsed },
     };
-    return { ...evidence, receipt: recheck || input.candidateId === "ag_probationdemo"
+    return { ...evidence, receipt: reference ? { state: "not_requested" as const, stored: false } :
+      recheck || input.candidateId === "ag_probationdemo"
       ? { state: "key_unavailable" as const, stored: false } : await this.receipt(evidence) };
   }
   private async receipt(evidence: {id: string; candidateId: string; startedAt: string; finishedAt: string;

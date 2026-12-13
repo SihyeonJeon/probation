@@ -23,8 +23,9 @@ if (discovery) {
   fetch("/api/find?" + new URLSearchParams({ need: discovery.dataset.need, stream: "1" }))
     .then(response => consume(response, event => {
       clearInterval(timer);
-      discovery.innerHTML = event.html;
-    })).catch(() => { discovery.textContent = "The index request could not be completed."; })
+      if (event.html) discovery.innerHTML = event.html;
+      else if (waiting.isConnected) waiting.textContent = event.message;
+    })).catch(() => { if (waiting.isConnected) waiting.textContent = "The index request could not be completed."; })
     .finally(() => { clearInterval(timer); discovery.dataset.settled = "true"; });
 }
 

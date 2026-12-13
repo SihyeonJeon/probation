@@ -2,7 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { id, target } from "./model.ts";
 
-const schema = z.object({ candidateId: id, need: z.string().max(400).optional(),
+export const liveTrialRecord = "86ab98a6-8fd3-41de-a93d-1fee9b7582a1";
+const schema = z.object({ candidateId: id, need: z.string().max(400).optional(), featured: z.literal(true).optional(),
   name: z.string().max(200), target, expires: z.number() });
 export type Offer = Omit<z.infer<typeof schema>, "expires">;
 

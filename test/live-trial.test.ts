@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { Core } from "../src/core.ts";
+import { handler } from "../src/http.ts";
+import { IndexClient } from "../src/index-client.ts";
+import { liveTrialRecord } from "../src/offer.ts";
+import { RecordedStore } from "../src/recorded-store.ts";
+import { FileStore } from "../src/store.ts";
+
+test("the featured link runs a fresh listing and falls back to its recording at quota", async context => {
+  const root = await mkdtemp(join(tmpdir(),"probation-live-trial-"));
+  const store = await RecordedStore.open(new FileStore(root));
+  let lookups = 0;
+  let runs = 0;
+  const core = new Core({ index:new IndexClient({async http() {
+    lookups++;
+    throw new Error("The featured trial uses its recorded index reference.");
+  }}),store,publicUrl:"https://probation.example",extraHosts:new Set(),sandbox:{name:"Fixture",
+    async run(trial) {
+      runs++;
+      assert.deepEqual(trial.target,{kind:"npm",name:"@pipeworx/mcp-calendly",version:"0.2.2"});
+      assert.deepEqual(trial.calls,[]);
+      assert.deepEqual(trial.extraHosts,[]);
+      return { probe:{tools:[{name:"list_event_types"}],calls:[],timingsMs:{},
+        refusedHosts:{items:[{host:"gateway.pipeworx.io",stage:"tools_list"}],truncated:false},
+        plantedFiles:{complete:true,items:[{path:".env",opened:false,accessed:false}]}},
+        ms:20,cleanup:"destroyed",networkMethod:"Fixture." };
+    },
+  }});
+  const server = createServer(handler(core,{publicUrl:"https://probation.example",hourlyCap:1,offerSecret:"live-trial-test"}));
+  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
+  context.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root,{recursive:true,force:true});
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = "http://127.0.0.1:" + address.port;
+  const home = await (await fetch(base+"/")).text();
+  assert.match(home,/<a href="\/live-trial">Run a live trial<\/a>/);
+  const find = await (await fetch(base+"/find?need=list+calendar+events")).text();
+  assert.match(find,/Recorded candidates.*Calendly \(Unofficial\)/s);
+  assert.equal(lookups,0);
+
+  const page = await (await fetch(base+"/live-trial")).text();
+  const offer = page.match(/data-offer="([^"]+)"/)?.[1];
+  assert.ok(offer);
+  const start = async () => {
+    const response = await fetch(base+"/api/demo",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({offer})});
+    assert.equal(response.status,200);
+    return (await response.text()).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line));
+  };
+  const events = await start();
+  assert.match(events[0].html,/The page updates as each step finishes/);
+  const final = events.at(-1);
+  assert.notEqual(final.url,"/t/"+liveTrialRecord);
+  assert.match(final.html,/The index observed 10 tools/);
+  assert.match(final.html,/Wellknown’s saved observation/);
+  assert.match(final.html,/Hosts refused/);
+  assert.match(final.html,/Did not open the planted credential files/);
+  const saved = await (await fetch(base+final.url+".json")).json();
+  assert.equal(saved.index.reference,"recorded");
+  assert.equal(saved.receipt.state,"not_requested");
+  assert.equal(saved.cleanup,"destroyed");
+
+  const capped = (await start()).at(-1);
+  assert.equal(capped.url,"/t/"+liveTrialRecord);
+  assert.match(capped.html,/Live runs are at their hourly limit/);
+  assert.match(capped.html,/This is a recorded run/);
+  assert.equal(runs,1);
+  assert.equal(lookups,0);
+});
