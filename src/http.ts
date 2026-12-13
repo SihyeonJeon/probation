@@ -274,7 +274,8 @@ export function handler(core: Core, settings: Settings) {
         const trial = await workspaces.trial(workspace,trialInput.parse(await body(request)));
         return json(response,trial.state === "already approved" ? 200 : 201,trial);
       }
-      if (get && path === "/live-trial") {
+      if (get && path === "/live-trial") return redirect(response,"/");
+      if (post && path === "/live-trial") {
         const reference = await liveReference();
         if (!reference?.target) throw new ServiceError(404, "Recorded trial not found.");
         const offer = {candidateId:reference.candidateId, name:reference.candidate.untrustedData.name ?? reference.candidateId,
@@ -285,7 +286,7 @@ export function handler(core: Core, settings: Settings) {
         const id = candidateId.parse(url.searchParams.get("candidate"));
         const token = url.searchParams.get("offer");
         const offer = offers.read(token);
-        if (!offer || offer.candidateId !== id) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
+        if (!offer || offer.featured || offer.candidateId !== id) throw new ServiceError(400, "Open a candidate from Find to start a trial.");
         return page(response, await renderTrialStart(offer, token!, settings.publicProbes?.[id] ?? [], settings.github));
       }
       if (post && path === "/api/demo") {

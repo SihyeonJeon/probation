@@ -11,7 +11,7 @@ import { liveTrialRecord } from "../src/offer.ts";
 import { RecordedStore } from "../src/recorded-store.ts";
 import { FileStore } from "../src/store.ts";
 
-test("the featured link runs a fresh listing and falls back to its recording at quota", async context => {
+test("the featured form starts a listing only after POST and falls back at quota", async context => {
   const root = await mkdtemp(join(tmpdir(),"probation-live-trial-"));
   const store = await RecordedStore.open(new FileStore(root));
   let lookups = 0;
@@ -42,7 +42,7 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   const base = "http://127.0.0.1:" + address.port;
   const home = await (await fetch(base+"/")).text();
   assert.match(home,/<button class="plain" type="submit">Find candidates<\/button>/);
-  assert.match(home,/<p class="presets"><a class="primary" href="\/live-trial"><small>Run a live trial now: no account, about 25 seconds<\/small><\/a><\/p>\s*<p class="presets">Or start from one:/);
+  assert.match(home,/<form class="presets" action="\/live-trial" method="post"><button class="primary" type="submit"><small>Run a live trial now: no account, about 25 seconds<\/small><\/button><\/form>\s*<p class="presets">Or start from one:/);
   assert.match(home, /reports what happened next\.<\/p><p class="note">In a seeded test of nine server changes, the per-call check and a recheck caught 6\.<\/p>/);
   const receiptTrial = "/t/74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
   assert.ok(home.includes("Signed in Wellknown's receipt format. <a href=\""+receiptTrial+"/receipt.json\">Receipt JSON"));
@@ -63,9 +63,18 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   assert.match(find,/Recorded candidates.*Calendly \(Unofficial\)/s);
   assert.equal(lookups,0);
 
-  const page = await (await fetch(base+"/live-trial")).text();
+  const readOnly = await fetch(base+"/live-trial",{redirect:"manual"});
+  assert.equal(readOnly.status,303);
+  assert.equal(readOnly.headers.get("location"),"/");
+  assert.equal(readOnly.headers.get("set-cookie"),null);
+  assert.doesNotMatch(await readOnly.text(),/data-offer|browser-trial/);
+  assert.equal(runs,0);
+  const page = await (await fetch(base+"/live-trial",{method:"POST"})).text();
   const offer = page.match(/data-offer="([^"]+)"/)?.[1];
   assert.ok(offer);
+  const shortcut = await fetch(base + "/trial?" + new URLSearchParams({candidate:"ag_yfebfc3qzfn8",offer}));
+  assert.equal(shortcut.status,400);
+  assert.equal(runs,0);
   const start = async () => {
     const response = await fetch(base+"/api/demo",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({offer})});
     assert.equal(response.status,200);
