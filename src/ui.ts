@@ -9,10 +9,18 @@ type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
 type ReviewDisplay = { canReview?: boolean; recorded?: boolean; agentStarted?: boolean; recheck?: Recheck | null;
   use?: Use[]; callTools?: { name: string }[] };
 type FollowUpCount = { label: string; targets: number; attempts: number };
+type Interval = { min: number; median: number; max: number };
+type DriftGroup = {
+  count: number; outcomeChanged: number; transitions: Record<string,number>; infraChanged: number;
+  bothListed: number; changed: number; added: number; removed: number; contractChanged: number; metadataOnly: number;
+  publishers: Record<string,number>; hours: Interval; refusedCompared?: number; refusedChanged?: number;
+  rechecks: { sampled: number; flippedBack: number; repeatedChange: number; differentAgain: number; unavailable: number };
+};
 type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
     parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
+  drift?: { dateKst: string; hours: Interval; groups: Record<"npm" | "remote",DriftGroup> };
   npmFollowUp?: { dateKst: string; count: number; proxyObserved: number; watchComplete: number;
     refusedTargets: number; attempts: number; opened: number; truncated: number;
     publishers: FollowUpCount[]; phases: FollowUpCount[]; hosts: FollowUpCount[] };
@@ -233,6 +241,44 @@ function useTable(id: string, items: Use[], tools?: ReviewDisplay["callTools"]) 
   return '<section aria-labelledby="use"><h2 id="use">Use</h2><p class="how">' + gateScope + '</p>' + form + body + '</section>';
 }
 
+function driftSection(drift: NonNullable<Survey["drift"]>) {
+  const { npm, remote } = drift.groups;
+  const fraction = (value: number, total: number) => total ? value + " / " + total : "—";
+  const gap = (value: Interval) => [value.min,value.median,value.max].map(hours => hours.toFixed(1)).join(" / ");
+  const pair = (label: string, value: (group: DriftGroup) => string | number) => [label,value(npm),value(remote)];
+  const outcomes = [["listed","Listed tools"],["auth","Authentication required"],["failed","Other failure"]] as const;
+  const changes = outcomes.flatMap(([from, label]) => outcomes
+    .filter(([to]) => to !== from && (npm.transitions[from+"_"+to] || remote.transitions[from+"_"+to]))
+    .map(([to, next]) => pair(label + " → " + next, group => group.transitions[from+"_"+to])));
+  const rows = [
+    pair("Trials repeated", group => group.count),
+    pair("Hours between runs, minimum / median / maximum", group => gap(group.hours)),
+    pair("Listing outcome changed", group => fraction(group.outcomeChanged,group.count)),
+    ...changes,
+    pair("Outcome changes with a sandbox or service failure", group => fraction(group.infraChanged,group.outcomeChanged)),
+    pair("Listed tools both times", group => fraction(group.bothListed,group.count)),
+    pair("Tool surface hash differed", group => fraction(group.changed,group.bothListed)),
+    pair("Tools added", group => fraction(group.added,group.changed)),
+    pair("Tools removed", group => fraction(group.removed,group.changed)),
+    pair("Same tool name with a changed description or schema", group => fraction(group.contractChanged,group.changed)),
+    pair("Only titles or annotations changed", group => fraction(group.metadataOnly,group.changed)),
+    pair("Publisher groups with a different surface", group => Object.keys(group.publishers).length),
+    pair("Immediately listed a third time", group => fraction(group.rechecks.sampled,group.changed)),
+    pair("Third listing returned to the original surface", group => fraction(group.rechecks.flippedBack,group.rechecks.sampled)),
+    pair("Third listing repeated the new surface", group => fraction(group.rechecks.repeatedChange,group.rechecks.sampled)),
+    pair("Third listing returned another surface", group => fraction(group.rechecks.differentAgain,group.rechecks.sampled)),
+    pair("Third listing yielded no surface", group => fraction(group.rechecks.unavailable,group.rechecks.sampled)),
+    ["Set of refused hosts changed",fraction(npm.refusedChanged ?? 0,npm.refusedCompared ?? 0),"—"],
+  ];
+  return heading("One day later", "On " + drift.dateKst + " KST, we repeated initialize and tools/list against the same targets in Sandcovery Free, without credentials or probe calls. " +
+    "The time between runs was " + drift.hours.min.toFixed(1) + " to " + drift.hours.max.toFixed(1) + " hours, with a median of " + drift.hours.median.toFixed(1) + ". " +
+    "We compared each run with its earlier sandbox listing. npm package versions were pinned, dependency resolution could vary, and the registry was the only allowed host. " +
+    "Added tools, removed tools and changed fields can overlap. For a sample of targets with changed hashes, at most one per publisher group, we ran a third listing immediately. " +
+    "The npm refusal comparison uses the earlier follow-up and complete proxy logs. Direct traffic rejected by the firewall is outside that view.") +
+    table(["Result", "npm", "Remote"], rows.map(([label,npm,remote]) => "<tr>" + cell("Result",escape(label)) +
+      cell("npm",escape(npm),"num") + cell("Remote",escape(remote),"num") + "</tr>").join(""), ["npm","Remote"]);
+}
+
 export async function renderSurvey(github?: string) {
   const report = await survey();
   if (!report) return null;
@@ -278,7 +324,7 @@ export async function renderSurvey(github?: string) {
     (follow ? " The original pass logged successful host contacts. We ran the " + follow.count + " npm targets again on " +
       follow.dateKst + " KST with refused attempts logged." : " The proxy logs successful host contacts and omits refused attempts.") +
     " Publisher groups use the npm scope, the package name for unscoped npm packages, or the remote hostname.";
-  return template("survey", { count: String(sample.count), method: escape(method), totals, followUp, candidates, github: gitHub(github) });
+  return template("survey", { count: String(sample.count), method: escape(method), totals, followUp, drift: report.drift ? driftSection(report.drift) : "", candidates, github: gitHub(github) });
 }
 
 export async function renderFind(need: string, github?: string) {

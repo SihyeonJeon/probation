@@ -5689,5 +5689,101 @@
         "attempts": 1
       }
     ]
+  },
+  "drift": {
+    "dateKst": "2026-12-13",
+    "hours": {
+      "min": 8.890214444444444,
+      "median": 8.909570555555556,
+      "max": 21.58262611111111
+    },
+    "groups": {
+      "npm": {
+        "count": 119,
+        "outcomeChanged": 0,
+        "transitions": {
+          "listed_listed": 82,
+          "listed_auth": 0,
+          "listed_failed": 0,
+          "auth_listed": 0,
+          "auth_auth": 0,
+          "auth_failed": 0,
+          "failed_listed": 0,
+          "failed_auth": 0,
+          "failed_failed": 37
+        },
+        "infraChanged": 0,
+        "bothListed": 82,
+        "changed": 0,
+        "added": 0,
+        "removed": 0,
+        "contractChanged": 0,
+        "metadataOnly": 0,
+        "publishers": {},
+        "hours": {
+          "min": 8.893716944444444,
+          "median": 8.90942861111111,
+          "max": 21.5787425
+        },
+        "rechecks": {
+          "sampled": 0,
+          "flippedBack": 0,
+          "repeatedChange": 0,
+          "differentAgain": 0,
+          "unavailable": 0,
+          "delaySeconds": null
+        },
+        "refusedCompared": 118,
+        "refusedChanged": 0,
+        "refusedHours": {
+          "min": 6.849703333333333,
+          "median": 7.610444583333333,
+          "max": 8.206607222222223
+        }
+      },
+      "remote": {
+        "count": 316,
+        "outcomeChanged": 2,
+        "transitions": {
+          "listed_listed": 213,
+          "listed_auth": 0,
+          "listed_failed": 1,
+          "auth_listed": 0,
+          "auth_auth": 94,
+          "auth_failed": 0,
+          "failed_listed": 0,
+          "failed_auth": 1,
+          "failed_failed": 7
+        },
+        "infraChanged": 0,
+        "bothListed": 213,
+        "changed": 3,
+        "added": 0,
+        "removed": 0,
+        "contractChanged": 3,
+        "metadataOnly": 0,
+        "publishers": {
+          "gateway.pipeworx.io": 2,
+          "pg.ddx.io": 1
+        },
+        "hours": {
+          "min": 8.890214444444444,
+          "median": 8.910141527777778,
+          "max": 21.58262611111111
+        },
+        "rechecks": {
+          "sampled": 2,
+          "flippedBack": 0,
+          "repeatedChange": 2,
+          "differentAgain": 0,
+          "unavailable": 0,
+          "delaySeconds": {
+            "min": 0.003,
+            "median": 0.0035,
+            "max": 0.004
+          }
+        }
+      }
+    }
   }
 }
