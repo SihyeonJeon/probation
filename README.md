@@ -2,6 +2,18 @@
 
 Probation is the step between finding an MCP server and relying on it. Try the server in a throwaway sandbox, then have a person review the evidence and decide whether to approve its tool list. When the agent uses the server through Probation, Probation checks the approved list on every call and holds the server for review if the list changes.
 
+![Probation home page with a recorded Web Fetch trial and four survey results](docs/img/home.png)
+
+*What a trial found, on the first screen*
+
+![Web Fetch sheet showing tool-list findings, planted-file observations and the Hosts refused table](docs/img/web-fetch-refused.png)
+
+*A sheet: tools against the index, hosts reached and refused, planted files*
+
+![Probation inbox showing the demonstration server held with a tool added](docs/img/inbox-held.png)
+
+*A changed server is held until the person looks again*
+
 ## Try it without an agent
 
 1. Open [Connect an agent](https://probation-mcp.vercel.app/connect), select **Create workspace**, and open your inbox.
