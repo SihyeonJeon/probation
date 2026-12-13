@@ -231,7 +231,7 @@ export function handler(core: Core, settings: Settings) {
         }
         return json(response,200,{ ...base, error:{code:-32601,message:"Method or tool not found."} });
       }
-      if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.sampleId, settings.github));
+      if (get && path === "/") return page(response, await renderHome(core, settings.publicUrl, settings.github));
       if (get && path === "/survey") {
         const report = await renderSurvey(settings.github);
         if (report === null) throw new ServiceError(404, "Page not found.");

@@ -119,3 +119,34 @@ table.candidates td:last-child,table.candidates th:last-child{padding-left:24px;
   table.survey-servers td:last-child,table.survey-servers th:last-child{padding-left:24px}
   table.use-table td:nth-child(6),table.use-table th:nth-child(6){padding-left:24px}
 }
+
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 400px;column-gap:56px;align-items:start}
+.hero h1{font-size:46px;max-width:none}
+.hero .lede{font-size:19px;margin-bottom:28px}
+.card{margin:72px 0 0;padding:18px 24px 16px;border:1px solid var(--line-strong);border-radius:4px}
+.card .facts{margin:0}
+.card .findings{margin:12px 0 0;max-width:none}
+.card .findings li{font-size:16px;padding:8px 0}
+.card .note{margin:12px 0 0}
+
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:32px;margin:56px 0 0;border-top:1px solid var(--line-strong)}
+.stats .n{font:600 34px/1.1 var(--sans);letter-spacing:-0.01em;font-variant-numeric:tabular-nums;margin:16px 0 0}
+.stats .l{font:400 15px/1.5 var(--sans);color:var(--ink-2);margin:6px 0 0}
+.stats + .note{margin:16px 0 0}
+
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:32px;margin:12px 0 0}
+.steps .step{font:600 17px/1.4 var(--sans);margin:0 0 4px;padding:12px 0 0;border-top:1px solid var(--line-strong)}
+.steps .how{margin:0 0 16px}
+
+@media (max-width:900px){
+  .hero{grid-template-columns:minmax(0,1fr)}
+  .card{margin:32px 0 0}
+  .steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:640px){
+  .hero h1{font-size:34px}
+  .hero .lede{font-size:18px}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:8px}
+  .stats .n{font-size:26px}
+  .steps{grid-template-columns:minmax(0,1fr)}
+}

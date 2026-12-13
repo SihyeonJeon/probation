@@ -20,6 +20,7 @@ type Survey = {
   sample: { count: number; date: string; needs: string[]; npmRerunCount?: number;
     parts?: { count: number; dateKst: string; finishDateKst: string }[] };
   metrics: { key: string; result: string; numerator: number; denominator: number }[];
+  publisherGroups?: { byResult: Record<string, Record<string, number>> };
   drift?: { dateKst: string; hours: Interval; groups: Record<"npm" | "remote",DriftGroup> };
   npmFollowUp?: { dateKst: string; count: number; proxyObserved: number; watchComplete: number;
     refusedTargets: number; attempts: number; opened: number; truncated: number;
@@ -114,8 +115,42 @@ function recentFinding(sheet: Sheet) {
   if (diff) return { text: "Tools match the index.", css: "agrees" };
   return { text: "The server listed " + (sheet.surface?.untrustedData.tools.length ?? 0) + " tools.", css: undefined };
 }
-export async function renderHome(core: Core, host: string, sampleId?: string, github?: string) {
-  const sample = sampleId ? await core.get(sampleId) : null;
+const homeRecordId = "74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
+
+function homeStats(report: Survey) {
+  const auth = report.metrics.find(metric => metric.key === "auth");
+  const different = report.metrics.find(metric => metric.key === "different");
+  const follow = report.npmFollowUp;
+  const drift = report.drift;
+  if (!auth || !different || !follow || !drift) return "";
+  const hours = Math.round(drift.hours.min) + " to " + Math.round(drift.hours.max);
+  const stats = [
+    [auth.numerator, auth.denominator, "indexed servers asked for credentials before listing a tool"],
+    [different.numerator, different.denominator, "offered a different tool list from the one the index recorded"],
+    [follow.refusedTargets, follow.proxyObserved, "npm packages tried a host outside the npm registry while only listing tools"],
+    [drift.groups.remote.contractChanged, drift.groups.remote.bothListed,
+      "remote servers changed tool descriptions or schemas within " + hours + " hours"],
+  ];
+  const fromPublisher = report.publisherGroups?.byResult.different?.["@pipeworx"];
+  const refusedFromPublisher = follow.publishers.find(row => row.label === "@pipeworx")?.targets;
+  const atGateway = drift.groups.remote.publishers["gateway.pipeworx.io"];
+  const changed = drift.groups.remote.changed;
+  const publisherNote = fromPublisher && refusedFromPublisher && atGateway && changed
+    ? "One publisher accounts for " + fromPublisher + " of the " + different.numerator + " and " + refusedFromPublisher +
+      " of the " + follow.refusedTargets + ", and " + (atGateway === 2 ? "two" : atGateway) + " of the " +
+      (changed === 3 ? "three" : changed) + " changed servers sit behind its gateway. " : "";
+  return '<div class="stats">' + stats.map(([n,total,label]) => '<div><p class="n">' + n + " of " + total +
+    '</p><p class="l">' + escape(label) + '</p></div>').join("") + '</div><p class="note">' +
+    escape(publisherNote) + '<a href="/survey">Method and every server</a></p>';
+}
+
+export async function renderHome(core: Core, host: string, github?: string) {
+  const sample = core.archived(homeRecordId) ? await core.get(homeRecordId) : null;
+  const recordedCard = sample?.state === "finished"
+    ? '<aside class="card"><p class="facts">Recorded trial · ' + escape(sheetName(sample)) +
+      (sample.target && sample.target.kind !== "remote" ? " " + escape(sample.target.version) : "") + " · " +
+      escape(sample.startedAt.slice(0,10)) + '</p>' + sheetFindings(sample).markup +
+      '<p class="note"><a href="/t/' + attr(sample.id) + '">Open this sheet</a></p></aside>' : "";
   const recent = await core.list();
   const names = new Map(recent.filter(sheet => sheet.candidate.untrustedData.name).map(sheet => [sheet.candidateId, sheetName(sheet)]));
   const rows = await Promise.all(recent.map(async sheet => {
@@ -127,21 +162,11 @@ export async function renderHome(core: Core, host: string, sampleId?: string, gi
       cell("Decision", decision ? (decision.decision === "approve" ? "Approved" : "Rejected") : sheet.surface ? "Waiting" : "") +
       cell("Run time", seconds(sheet.timeline.sandboxMs), "num") + "</tr>";
   }));
-  const finished = sample?.state === "finished" ? '<p class="finished"><a href="/t/' + attr(sample.id) + '">Open a finished trial</a></p>' : "";
-  const hasSampleNumbers = sample?.state === "finished" && sample.index.observation?.untrustedData.tools.length === 12 &&
-    sample.surface?.untrustedData.tools.length === 7 && sample.network.items?.some(item => item.host === "gateway.pipeworx.io");
-  const sampleNote = hasSampleNumbers
-    ? '<p class="note">A trial takes about a minute. The finished one shows a package whose index record lists 12 tools while the package itself offers 7, and which sent the page request to its publisher’s gateway.</p>' : "";
   const trials = rows.length ? '<h2 id="trials">Recent trials</h2>' +
     table(["Candidate", "Need", "Finding", "Decision", "Run time"], rows.join(""), "Run time") : "";
   const report = await survey();
-  const listed = report?.metrics.find(metric => metric.key === "listed");
-  const changed = report?.metrics.find(metric => metric.key === "different");
-  const surveyNote = listed && changed && changed.denominator > 0 ?
-    '<p class="how">In the <a href="/survey">survey</a>, ' + listed.numerator + " of " + listed.denominator +
-    " servers listed tools without credentials, and " + changed.numerator + " of " + changed.denominator +
-    " comparable tool surfaces differed from the index.</p>" : "";
-  return template("home", { endpoint: escape(host + "/mcp"), finished, sampleNote, surveyNote, trials, github: gitHub(github) });
+  return template("home", { endpoint: escape(host + "/mcp"), recordedCard,
+    stats: report ? homeStats(report) : "", trials, github: gitHub(github) });
 }
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
@@ -270,8 +295,8 @@ function driftSection(drift: NonNullable<Survey["drift"]>) {
     pair("Third listing yielded no surface", group => fraction(group.rechecks.unavailable,group.rechecks.sampled)),
     ["Set of refused hosts changed",fraction(npm.refusedChanged ?? 0,npm.refusedCompared ?? 0),"—"],
   ];
-  return heading("One day later", "On " + drift.dateKst + " KST, we repeated initialize and tools/list against the same targets in Sandcovery Free, without credentials or probe calls. " +
-    "The time between runs was " + drift.hours.min.toFixed(1) + " to " + drift.hours.max.toFixed(1) + " hours, with a median of " + drift.hours.median.toFixed(1) + ". " +
+  return heading("Listed again " + Math.round(drift.hours.min) + " to " + Math.round(drift.hours.max) + " hours later", "On " + drift.dateKst + " KST, we repeated initialize and tools/list against the same targets in Sandcovery Free, without credentials or probe calls. " +
+    "The time between runs was " + drift.hours.min.toFixed(2) + " to " + drift.hours.max.toFixed(2) + " hours, with a median of " + drift.hours.median.toFixed(2) + ". " +
     "We compared each run with its earlier sandbox listing. npm package versions were pinned, dependency resolution could vary, and the registry was the only allowed host. " +
     "Added tools, removed tools and changed fields can overlap. For a sample of targets with changed hashes, at most one per publisher group, we ran a third listing immediately. " +
     "The npm refusal comparison uses the earlier follow-up and complete proxy logs. Direct traffic rejected by the firewall is outside that view.") +
@@ -487,16 +512,12 @@ export function capFragment(sampleId?: string) {
 export async function renderSheet(sheet: DisplaySheet, github?: string, view: ReviewDisplay = {}) {
   return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, view) });
 }
-export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
-  if (sheet.state === "running") return running(sheet);
-  const observed = sheet.index.observation;
-  const indexed = observed?.untrustedData.tools ?? [];
+const fieldLabels = {description:"description",inputSchema:"input schema",outputSchema:"output schema",title:"title",annotations:"annotations"};
+function sheetFindings(sheet: Sheet) {
+  const indexed = sheet.index.observation?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
-  const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
   const findings: string[] = [];
-  const fieldLabels = {description:"description",inputSchema:"input schema",outputSchema:"output schema",title:"title",annotations:"annotations"};
   const diff = sheet.difference;
-  const changed = new Map(diff?.changed.map(tool => [tool.name,tool.fields]));
   const finding = (label: string, fact = "", style = "agrees") =>
     findings.push("<li>" + (style ? '<span class="' + style + '">' + label + "</span>" : label) +
       (fact ? " " + fact : "") + "</li>");
@@ -535,15 +556,9 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
   if (failed && sheet.network.refused?.items.length) finding("A probe call failed after a refused connection.", "", "differs");
   if (hostGrantChangedSurface(sheet)) finding("The tool list changed once the host was allowed, so the earlier probe call was not sent.", "", "differs");
   const refused = sheet.network.refused;
-  const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
-  for (const event of refused?.items ?? []) {
-    const row = refusedByHost.get(event.host) ?? { stages: new Set<string>(), count: 0 };
-    row.stages.add(event.stage);
-    row.count++;
-    refusedByHost.set(event.host, row);
-  }
-  if (refusedByHost.size) {
-    finding("Tried to reach hosts outside the allowlist.", [...refusedByHost.keys()].map(quote).join(", ") + ".", "differs");
+  const refusedHosts = [...new Set(refused?.items.map(event => event.host))];
+  if (refusedHosts.length) {
+    finding("Tried to reach hosts outside the allowlist.", refusedHosts.map(quote).join(", ") + ".", "differs");
   } else if (refused) {
     finding("No refused connection attempts.");
   }
@@ -557,6 +572,25 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     finding("Remote endpoint: no process ran in the sandbox, so file reads and refused connections do not apply.", "", "");
   }
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
+  return {markup: findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "", fetch};
+}
+
+export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
+  if (sheet.state === "running") return running(sheet);
+  const observed = sheet.index.observation;
+  const indexed = observed?.untrustedData.tools ?? [];
+  const actual = sheet.surface?.untrustedData.tools ?? [];
+  const tools = [...new Set([...actual, ...indexed].map(tool => tool.name))];
+  const { markup: findings, fetch } = sheetFindings(sheet);
+  const changed = new Map(sheet.difference?.changed.map(tool => [tool.name,tool.fields]));
+  const refused = sheet.network.refused;
+  const refusedByHost = new Map<string, { stages: Set<string>; count: number }>();
+  for (const event of refused?.items ?? []) {
+    const row = refusedByHost.get(event.host) ?? { stages: new Set<string>(), count: 0 };
+    row.stages.add(event.stage);
+    row.count++;
+    refusedByHost.set(event.host, row);
+  }
   const head = '<h1 class="sheet">' + title(sheetName(sheet), sheet.target) + '</h1>' +
     '<p class="facts">trial ' + escape(sheet.id) + " · " + utc(sheet.startedAt) + " · " + escape(sheet.provider) +
     " sandbox" + (sheet.providerFacts?.vcpu && sheet.providerFacts?.memoryMib
@@ -630,7 +664,7 @@ export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
     " · " + (sheet.receipt.stored ? "stored" : "not stored") + "</p>" : "";
   const needsProbe = sheet.workspaceId && !sheet.decision && !view.recorded && !canApproveSheet(sheet) &&
     !sheet.calls.items.some(call => probeSucceeded(call.status));
-  const content = head + (findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "") +
+  const content = head + findings +
     '<h2 id="decision">Decision</h2>' + (sheet.surface ? '<p class="how">' + (needsProbe
       ? "Approval needs a trial with a probe call. Ask your agent to run the trial again."
       : "Approving pins this tool surface. A later recheck reports any change to it.") + '</p>' : "") +
