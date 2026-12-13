@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -236,6 +237,10 @@ export function handler(core: Core, settings: Settings) {
         const report = await renderSurvey(settings.github);
         if (report === null) throw new ServiceError(404, "Page not found.");
         return page(response, report);
+      }
+      if (get && path === "/survey.json") {
+        const report = await readFile(new URL("../records/survey-results.json", import.meta.url), "utf8");
+        return send(response, 200, report, "application/json; charset=utf-8");
       }
       if (get && path === "/styles.css") return send(response, 200, await stylesheet(), "text/css; charset=utf-8");
       if (get && path === "/app.js") return send(response, 200, await browserScript(), "text/javascript; charset=utf-8");
