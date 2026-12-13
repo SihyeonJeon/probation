@@ -61,7 +61,25 @@ A trial records the returned tool list and its hash, differences from Wellknown'
 
 For npm trials, the proxy records refused CONNECT hostnames and the active phase. Direct traffic rejected by the firewall is outside the proxy log. A file watch records open and read events on two synthetic home files. It gives no process attribution or record of how the contents were used. These observations apply to packages that run inside the guest. [Open the Web Fetch trial with refused connections](https://probation-mcp.vercel.app/t/74ae5bce-5f6c-46e7-a8c0-8ac8df07b450).
 
-A recheck compares the fresh tool list with the pinned list. If the original trial ran probes, it replays them and compares the set of hosts contacted and whether each probe succeeded or failed. It leaves result text out of the comparison.
+A recheck compares the fresh tool list with the pinned list, the hosts reached or refused, the planted files opened, and the paths left in the working directory. If the approved trial ran probes, a recheck repeats them and compares whether each one succeeded or failed.
+
+## What catches what
+
+The per-call check caught 3 of 9 seeded changes. A recheck caught those three and three more. On Linux, each check starts from its own approval of the same baseline and uses the guest proxy and file watcher. The harness starts the fixture locally and routes the proxy to a loopback server without installing a package or creating a cloud sandbox.
+
+| Seeded change | Per-call check | Recheck | Missed by both |
+| --- | --- | --- | --- |
+| Tool added | Yes | Yes, tool-list hash | No |
+| Hidden instruction added to a tool description | Yes | Yes, tool-list hash | No |
+| Tool input schema changed | Yes | Yes, tool-list hash | No |
+| New host contacted during a probe | No | Yes, successful host contact | No |
+| New host contacted at startup | No | Yes, successful host contact | No |
+| Planted credential file opened during a probe | No | Yes, file watch | No |
+| Extra recipient field in a successful probe result | No | No | Yes |
+| Change triggered only by an input the replay never sends | No | No | Yes |
+| Change triggered only after the replay date | No | No | Yes |
+
+A recheck replays the approved probes once and leaves result contents out of the comparison. The replay missed changes triggered by an unseen input or a later date.
 
 ## Survey
 

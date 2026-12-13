@@ -40,7 +40,7 @@ function reporter(config: SandboxRequest, proxy: boolean) {
 function failure(stage: string, code: string): ProbeResult {
   return { failure: { stage, code }, calls: [], timingsMs: {} };
 }
-function digestReport(output: string): ProbeResult {
+export function digestReport(output: string): ProbeResult {
   const lines = output.split("\n");
   const report = lines.findLast(line => line.startsWith("REPORT "));
   if (report) {
@@ -194,7 +194,7 @@ function cloudError(stage: string, error: unknown) {
   }
   return result;
 }
-function cloudNetwork(probe: ProbeResult) {
+export function cloudNetwork(probe: ProbeResult) {
   if (!Array.isArray(probe.networkEvents)) {
     return Array.isArray(probe.destinations) ? summarize(probe.destinations.map(host => [host, undefined])) : undefined;
   }

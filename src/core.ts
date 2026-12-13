@@ -27,20 +27,37 @@ type DemoPrior = {
   candidate: { untrustedData: { name?: string; handle?: string } };
   index: { observation?: { endpointId?: string; lastSeenAt?: string; untrustedData: { tools: Tool[] } } | null };
 };
+function setChanges(before?: string[] | null, after?: string[] | null) {
+  if (!before || !after) return null;
+  const previous = new Set(before);
+  const observed = new Set(after);
+  return {
+    added: [...observed].filter(item => !previous.has(item)).sort(),
+    removed: [...previous].filter(item => !observed.has(item)).sort(),
+  };
+}
 function compareBehavior(pinned: Sheet, trial: Sheet, calls: TrialInput["calls"]) {
-  const previous = pinned.network.items?.map(item => item.host);
-  const observed = trial.network.items?.map(item => item.host);
-  const hosts = previous && observed ? {
-    added: observed.filter(host => !previous.includes(host)).sort(),
-    removed: previous.filter(host => !observed.includes(host)).sort(),
-  } : null;
+  const contacted = (sheet: Sheet) => sheet.network.items?.map(item => item.host);
+  const refused = (sheet: Sheet) => {
+    const report = sheet.network.refused;
+    return report && !report.truncated ? report.items.map(item => item.host) : null;
+  };
+  const opened = (sheet: Sheet) => {
+    const watch = sheet.files.planted;
+    return watch?.complete ? watch.items.filter(item => item.opened).map(item => item.path) : null;
+  };
   const status = (sheet: Sheet, position: number) => {
     const status = sheet.calls.items[position]?.status;
     if (!status || status === "tool_missing") return "unavailable";
     return probeSucceeded(status) ? "succeeded" : "failed";
   };
-  return { hosts, probes: calls.map((call, position) =>
-    ({ tool: call.tool, before: status(pinned, position), after: status(trial, position) })) };
+  return {
+    hosts: setChanges(contacted(pinned), contacted(trial)),
+    refusedHosts: setChanges(refused(pinned), refused(trial)),
+    plantedFileOpens: setChanges(opened(pinned), opened(trial)),
+    filesLeft: setChanges(pinned.files.added, trial.files.added),
+    probes: calls.map((call, position) => ({ tool: call.tool, before: status(pinned, position), after: status(trial, position) })),
+  };
 }
 export class Core {
   private readonly options: Options;
@@ -116,7 +133,7 @@ export class Core {
       trial, approvedHash, approvedTools,
       state: trial.surface
         ? (trial.surface.hash === approvedHash ? "matches" as const : "changed" as const) : "unavailable" as const,
-      behavior: calls.length ? compareBehavior(pinned, trial, calls) : undefined,
+      behavior: compareBehavior(pinned, trial, calls),
       indexChangesSinceApproval: trial.index.changeEvents?.filter(item => typeof item.at === "string" && item.at > decision.at) ?? null,
       historyLimit: "Wellknown returns at most the 500 most recent surface-change events.",
     };

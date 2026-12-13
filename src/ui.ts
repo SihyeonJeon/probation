@@ -171,7 +171,8 @@ export async function renderHome(core: Core, host: string, github?: string) {
 
 function gitHub(url?: string) { return url ? '<a href="' + escape(url) + '">GitHub</a>' : ""; }
 
-const gateScope = "Probation checks the approved tool list on every call it forwards. Calls sent another way are outside this check, and a matching list can miss implementation changes that replaying a probe may reveal.";
+const gateCall = "Probation checks the approved tool list on every call it forwards.";
+const gateScope = gateCall + " Calls sent another way are outside this check, and a matching list can miss implementation changes that replaying a probe may reveal.";
 
 export async function renderConnect(origin: string, github?: string, credentials?: {agent:string; review:string}, npmEnabled?: boolean) {
   const config = credentials && JSON.stringify({ mcpServers: {
@@ -180,7 +181,9 @@ export async function renderConnect(origin: string, github?: string, credentials
   const managed = JSON.stringify({ allowManagedMcpServersOnly:true, allowedMcpServers:[{serverUrl:origin+"/mcp"}] },null,2);
   const content = '<h1 class="sheet">Connect an agent</h1>' +
     '<p class="how">Create a workspace for your agent. It can trial servers and call those you approve through Probation. You decide in your inbox.</p>' +
-    '<p class="how">' + gateScope + '</p>' +
+    '<p class="how">' + gateCall + ' Calls sent another way are outside this check. ' +
+      'In our seeded test the per-call check caught 3 of 9 changes and a recheck caught 3 more, missing changes triggered by an unseen input or a later date. ' +
+      '<a href="https://github.com/SihyeonJeon/probation#what-catches-what">See what each check caught and missed</a>.</p>' +
     '<p class="how">' + (npmEnabled ? "Each npm call starts a fresh sandbox. A Web Fetch call took about 32 seconds." : "Use through Probation is limited to remote endpoints.") + '</p>' +
     (credentials ? '<h2>Agent token</h2><p class="s">Give this token to your agent. This page shows it once.</p><pre class="connect" id="agent-token">' +
       escape(credentials.agent) + '</pre><h2>MCP client configuration</h2><p class="s">Give this configuration to your agent or add it to its MCP client.</p><pre class="connect" id="agent-config">' + escape(config) +
@@ -442,13 +445,22 @@ function recheckLine(pinned: Sheet, result?: Recheck | null) {
   if (!result) return "";
   const { trial, state } = result;
   const hosts = result.behavior?.hosts;
+  const changes = ([
+    [result.behavior?.refusedHosts, "New refused hosts.", "Hosts refused only in the approved trial."],
+    [result.behavior?.plantedFileOpens, "Planted files opened on recheck.", "Planted files opened only in the approved trial."],
+    [result.behavior?.filesLeft, "New paths left in the working directory.", "Paths left only in the approved trial."],
+  ] as const).flatMap(([delta, added, removed]) => delta ? [
+    delta.added.length ? findingLine(added, delta.added.map(quote).join(", ") + ".", "differs") : "",
+    delta.removed.length ? findingLine(removed, delta.removed.map(quote).join(", ") + ".", "differs") : "",
+  ].filter(Boolean) : []);
   const behavior = result.behavior ? '<p class="how">Hosts: ' + (hosts ?
     (hosts.added.length ? "New hosts: " + hosts.added.map(quote).join(", ") + ". " : "") +
     (hosts.removed.length ? "Hosts absent this time: " + hosts.removed.map(quote).join(", ") + "." : "") +
     (!hosts.added.length && !hosts.removed.length ? "The same hosts were contacted." : "")
     : "A host comparison was unavailable.") + '</p>' +
-    '<p class="how">Probes: ' + result.behavior.probes.map(probe => quote(probe.tool) + " " +
-      escape(probe.before) + " before and " + escape(probe.after) + " on recheck.").join(" ") + '</p>' : "";
+    (result.behavior.probes.length ? '<p class="how">Probes: ' + result.behavior.probes.map(probe => quote(probe.tool) + " " +
+      escape(probe.before) + " before and " + escape(probe.after) + " on recheck.").join(" ") + '</p>' : "") +
+    findingsList(changes) : "";
   if (state === "unavailable" || !trial.surface) {
     return '<p class="how"><span class="differs">Recheck did not finish.</span> ' +
       escape(trial.failure ? failureSentence(trial.failure, trial.untrustedData?.diagnostic) : "The server did not return a tool surface.") + "</p>" + behavior;
@@ -522,14 +534,18 @@ export async function renderSheet(sheet: DisplaySheet, github?: string, view: Re
   return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, view) });
 }
 const fieldLabels = {description:"description",inputSchema:"input schema",outputSchema:"output schema",title:"title",annotations:"annotations"};
+function findingLine(label: string, fact: string, style: string) {
+  return "<li>" + (style ? '<span class="' + style + '">' + label + "</span>" : label) +
+    (fact ? " " + fact : "") + "</li>";
+}
+const findingsList = (findings: string[]) => findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "";
 function sheetFindings(sheet: Sheet, currentGrant?: string[]) {
   const indexed = sheet.index.observation?.untrustedData.tools ?? [];
   const actual = sheet.surface?.untrustedData.tools ?? [];
   const findings: string[] = [];
   const diff = sheet.difference;
   const finding = (label: string, fact = "", style = "agrees") =>
-    findings.push("<li>" + (style ? '<span class="' + style + '">' + label + "</span>" : label) +
-      (fact ? " " + fact : "") + "</li>");
+    findings.push(findingLine(label, fact, style));
   for (const call of sheet.calls.items) {
     if (probeSucceeded(call.status) && call.status.endsWith("_output_omitted") && call.summary) {
       finding("The probe call succeeded.", quote(call.tool) + " returned " + Math.round(call.summary.bytes / 1000) +
@@ -584,7 +600,7 @@ function sheetFindings(sheet: Sheet, currentGrant?: string[]) {
     finding("Remote endpoint: no process ran in the sandbox, so file reads and refused connections do not apply.", "", "");
   }
   if (sheet.files.added?.length === 0) finding("No files left in the working directory.");
-  return {markup: findings.length ? '<ul class="findings">' + findings.join("") + "</ul>" : "", fetch};
+  return {markup: findingsList(findings), fetch};
 }
 
 export function sheetFragment(sheet: DisplaySheet, view: ReviewDisplay = {}) {
