@@ -41,7 +41,7 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   assert.ok(address && typeof address === "object");
   const base = "http://127.0.0.1:" + address.port;
   const home = await (await fetch(base+"/")).text();
-  assert.match(home,/<a href="\/live-trial">Run a live trial<\/a>/);
+  assert.match(home,/<p class="presets"><a href="\/live-trial">Run a live trial now: no account, about 25 seconds<\/a><\/p>\s*<p class="presets">Or start from one:/);
   const recent = home.split('<h2 id="trials">')[1];
   assert.ok(recent);
   assert.doesNotMatch(recent,/<td[^>]*>\s*<\/td>/);
