@@ -41,7 +41,8 @@ test("the featured link runs a fresh listing and falls back to its recording at 
   assert.ok(address && typeof address === "object");
   const base = "http://127.0.0.1:" + address.port;
   const home = await (await fetch(base+"/")).text();
-  assert.match(home,/<p class="presets"><a href="\/live-trial">Run a live trial now: no account, about 25 seconds<\/a><\/p>\s*<p class="presets">Or start from one:/);
+  assert.match(home,/<button class="plain" type="submit">Find candidates<\/button>/);
+  assert.match(home,/<p class="presets"><a class="primary" href="\/live-trial"><small>Run a live trial now: no account, about 25 seconds<\/small><\/a><\/p>\s*<p class="presets">Or start from one:/);
   const receiptTrial = "/t/74ae5bce-5f6c-46e7-a8c0-8ac8df07b450";
   assert.ok(home.includes("Signed in Wellknown's receipt format. <a href=\""+receiptTrial+"/receipt.json\">Receipt JSON"));
   const body = await (await fetch(base+receiptTrial+".json")).json();
