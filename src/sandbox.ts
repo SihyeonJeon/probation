@@ -340,7 +340,8 @@ export class BoxLiteCloudSandbox implements Sandbox {
   async run(input: SandboxRequest, progress?: Stage): Promise<RunResult> {
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
-    const name = "probe-" + randomUUID();
+    const requestId = randomUUID();
+    const name = "probe-" + requestId;
     let path: string | undefined;
     let readyMs: number | undefined;
     let cleanup: RunResult["cleanup"] = "unknown";
@@ -351,10 +352,11 @@ export class BoxLiteCloudSandbox implements Sandbox {
         name, image: this.image, cpus: 2, memory_mib: 2048,
         network: { outbound: { mode: "enabled", allow_net: destinations(input.target, input.extraHosts) },
           inbound: { mode: "disabled" } },
-      }, { "Idempotency-Key": name }, 45_000);
-      if (!/^[a-zA-Z0-9_-]{1,150}$/.test(box.id ?? "")) throw new Error("Invalid sandbox response.");
-      path = "/boxes/" + box.id;
-      await cloud(this.base, this.key, path + "/start", "POST", undefined, undefined, 45_000);
+      }, { "Idempotency-Key": requestId }, 45_000);
+      const boxId = box.box_id ?? box.id;
+      if (typeof boxId !== "string" || !/^[a-zA-Z0-9_-]{1,150}$/.test(boxId)) throw new Error("Invalid sandbox response.");
+      path = "/boxes/" + boxId;
+      if (box.status !== "running") await cloud(this.base, this.key, path + "/start", "POST", undefined, undefined, 45_000);
       readyMs = elapsed();
       progress?.("sandbox_ready", readyMs);
       stage = "sandbox_exec";
