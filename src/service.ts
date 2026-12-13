@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile, link, unlink } from "node:fs/promises";
-import { Core } from "./core.ts";
+import { Core, defaultSandboxHourlyCap } from "./core.ts";
 import { handler } from "./http.ts";
 import { IndexClient, PRESET_NEEDS } from "./index-client.ts";
 import { host, id } from "./model.ts";
@@ -96,7 +96,7 @@ export async function createService(env = process.env, serverless = false) {
   const warm = async () => {
     for (const need of PRESET_NEEDS) await index.find(need, 6);
   };
-  const hourlyCap = z.coerce.number().int().min(1).max(60).parse(env.PUBLIC_DEMO_HOURLY_CAP ?? "12");
+  const hourlyCap = z.coerce.number().int().min(1).max(60).parse(env.PUBLIC_DEMO_HOURLY_CAP ?? defaultSandboxHourlyCap);
   const concurrent = z.coerce.number().int().min(1).max(3).parse(env.PUBLIC_DEMO_CONCURRENCY ?? "3");
   const core = new Core({ index, sandbox, store, publicUrl, receiptKey, receiptRequester, submitReceipts, extraHosts,
     maxRunning: concurrent });
@@ -105,6 +105,6 @@ export async function createService(env = process.env, serverless = false) {
   const serve = handler(core, { publicUrl, sampleId: env.SAMPLE_TRIAL_ID ?? store.sampleId, trialKey: env.TRIAL_TOKEN, reviewKey: env.REVIEW_TOKEN,
     offerSecret: env.TRIAL_OFFER_SECRET ?? (serverless ? required("TRIAL_OFFER_SECRET") : undefined), publicProbes, publicHosts, github: github?.href, cronKey: env.CRON_SECRET, warm,
     hourlyCap, remote: remoteGateway(), npmEnabled: provider === "sandcovery" && env.SANDCOVERY_EGRESS !== "provider",
-    claimDemo: liveStore instanceof BlobStore ? () => liveStore.acquireDemo(hourlyCap, concurrent) : undefined });
+    admitSandbox: liveStore instanceof BlobStore ? () => liveStore.acquireDemo(hourlyCap, concurrent) : undefined });
   return { serve, port, listen, publicUrl, warm };
 }

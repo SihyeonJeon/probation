@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { get, list, put, BlobPreconditionFailedError } from "@vercel/blob";
 import { findFile, isMutable, type EvidenceStore, type Kind } from "./store.ts";
 import { sheetId } from "./model.ts";
+import { SandboxLimit, sandboxHourMs } from "./core.ts";
 
 export class BlobStore implements EvidenceStore {
   private readonly token: string;
@@ -31,30 +32,33 @@ export class BlobStore implements EvidenceStore {
   saveFind(key: string, value: unknown) { return this.write(findFile(key), value, true); }
   async acquireDemo(hourly: number, concurrent: number) {
     const id = randomUUID();
-    const claim = await this.updateDemo(state => {
-      if (state.starts.length >= hourly || state.active.length >= concurrent) return false;
+    await this.updateDemo(state => {
+      if (state.starts.length >= hourly) {
+        const next = state.starts.slice().sort((a,b) => a - b)[state.starts.length - hourly];
+        throw new SandboxLimit("hourly", next + sandboxHourMs);
+      }
+      if (state.active.length >= concurrent) {
+        throw new SandboxLimit("concurrent", Date.now() + 5000);
+      }
       state.starts.push(Date.now());
       state.active.push({ id, expires: Date.now() + 360000 });
-      return true;
     });
-    if (!claim) return null;
     return async () => { await this.updateDemo(state => {
       state.active = state.active.filter(item => item.id !== id);
-      return true;
     }); };
   }
-  private async updateDemo(update: (state: DemoState) => boolean) {
+  private async updateDemo(update: (state: DemoState) => void) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const record = await this.readVersion<DemoState>("demo-quota.json");
       const now = Date.now();
       const state = {
-        starts: (record?.data.starts ?? []).filter(time => time > now - 3600000),
+        starts: (record?.data.starts ?? []).filter(time => time > now - sandboxHourMs),
         active: (record?.data.active ?? []).filter(item => item.expires > now),
       };
-      if (!update(state)) return false;
+      update(state);
       try {
         await this.write("demo-quota.json", state, record !== null, record?.etag);
-        return true;
+        return;
       } catch (error) {
         if (!(error instanceof BlobPreconditionFailedError || (error instanceof Error && /already exists/i.test(error.message)))) throw error;
       }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Core } from "../src/core.ts";
+import { Core, SandboxLimit } from "../src/core.ts";
 import { handler } from "../src/http.ts";
 import { IndexClient } from "../src/index-client.ts";
 import { normalize, sha, trialInput, type Tool } from "../src/model.ts";
@@ -337,6 +337,7 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
   const target = {kind:"npm" as const,name:"fixture-mcp",version:"1.0.0"};
   const requests: Parameters<Sandbox["run"]>[0][] = [];
   let changedPinnedSurface = false;
+  let admitted = 0, released = 0, quotaFull = false;
   class PackageIndex extends IndexClient {
     override async details() {
       return {record:{observed:{package:{registry:"npm",name:target.name,latestVersion:target.version}}},
@@ -355,7 +356,13 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
       ms:1,cleanup:"destroyed",networkMethod:"Fixture."};
   }};
   const core = new Core({index:new PackageIndex(),store:new FileStore(root),publicUrl:"https://probation.example",extraHosts:new Set([gateway]),sandbox});
-  const server = createServer(handler(core,{publicUrl:"https://probation.example",offerSecret:"host-grant-fixture",npmEnabled:true}));
+  const server = createServer(handler(core,{publicUrl:"https://probation.example",offerSecret:"host-grant-fixture",npmEnabled:true,
+    async admitSandbox() {
+      if (quotaFull) throw new SandboxLimit("hourly",Date.now()+60000);
+      admitted++;
+      return async () => { released++; };
+    },
+  }));
   const url = await listen(server);
   const workspace = async () => {
     const response = await fetch(url+"/connect",{method:"POST"});
@@ -384,6 +391,8 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
 
     const result = await post(path,{Cookie:a.cookie,Origin:"https://probation.example"});
     assert.equal(result.status,303);
+    assert.equal(admitted,1);
+    assert.equal(released,1);
     assert.deepEqual(requests.at(-1)?.extraHosts,[gateway]);
     assert.deepEqual(requests.at(-1)?.calls,[probe]);
     const sheetPath = result.headers.get("location")!;
@@ -396,6 +405,18 @@ test("reviewer host grants come from a workspace sheet and stay pinned on approv
     await run(b.agent,input);
     assert.deepEqual(requests.at(-1)?.extraHosts,[]);
     assert.equal((await post(sheetPath+"/decision",{Cookie:a.cookie},{decision:"approve"})).status,303);
+    const beforeBrowserCall = admitted;
+    assert.equal((await post(sheetPath+"/call",{Cookie:a.cookie},{tool:"read",arguments:"{}"})).status,303);
+    assert.equal(admitted,beforeBrowserCall+1);
+    assert.equal(released,admitted);
+    quotaFull = true;
+    const beforeDenied = requests.length;
+    const cappedCall = await post(sheetPath+"/call",{Cookie:a.cookie,Accept:"text/html"},{tool:"read",arguments:"{}"});
+    assert.equal(cappedCall.status,429);
+    assert.ok((await cappedCall.text()).includes('href="'+sheetPath+'">Back to the sheet'));
+    assert.equal((await post(path,{Cookie:a.cookie},{ })).status,429);
+    assert.equal(requests.length,beforeDenied);
+    quotaFull = false;
 
     const secondGrant = await post(sheetPath+"/allow-hosts",{Cookie:a.cookie});
     assert.equal(secondGrant.status,303);

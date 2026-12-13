@@ -5,9 +5,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { trialOffers } from "./offer.ts";
-import { Core, ServiceError } from "./core.ts";
+import { Core, defaultSandboxHourlyCap, SandboxLimit, sandboxHourMs, ServiceError, type AdmitSandbox } from "./core.ts";
 import { findInput, id as candidateId, probeInput, SERVICE_NAME, sheetId, trialInput } from "./model.ts";
-import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
+import { browserScript, capFragment, findFragment, renderConnect, renderFind, renderHome, renderInbox, renderSandboxLimit, renderSheet, renderSurvey, renderTrialStart, sheetFragment, stylesheet } from "./ui.ts";
 import { agentTrial, demoCandidate, demoName, legacyWorkspace, rejectAgentHosts, Workspaces, workspaceTokens } from "./workspace.ts";
 
 const reviewInput = z.object({ decision: z.enum(["approve", "reject"]), note: z.string().max(1000).default("") });
@@ -125,7 +125,7 @@ async function mcp(core: Core, workspaces: Workspaces, request: IncomingMessage,
 export type Settings = {
   publicUrl: string; sampleId?: string; trialKey?: string; reviewKey?: string; offerSecret?: string;
   publicProbes?: Record<string, z.infer<typeof trialInput>["calls"]>; publicHosts?: Record<string,string[]>; hourlyCap?: number;
-  claimDemo?: () => Promise<(() => Promise<void>) | null>; github?: string; cronKey?: string; warm?: () => Promise<unknown>;
+  admitSandbox?: AdmitSandbox; github?: string; cronKey?: string; warm?: () => Promise<unknown>;
   npmEnabled?: boolean;
   remote?: ReturnType<typeof import("./remote-gateway.ts").remoteGateway>;
 };
@@ -151,18 +151,18 @@ export function handler(core: Core, settings: Settings) {
   const issueCookie = (response: ServerResponse, token: string) => response.setHeader("Set-Cookie", reviewerCookie + "=" + token +
     "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400" + (origin.protocol === "https:" ? "; Secure" : ""));
   const reviewCookies = trialReviewCookies(secret, origin.protocol === "https:");
-  async function claimDemo() {
-    if (settings.claimDemo) {
-      const claimed = await settings.claimDemo();
-      if (!claimed) throw new ServiceError(429, "Trial limit reached.");
-      return claimed;
-    }
+  const admitSandbox: AdmitSandbox = settings.admitSandbox ?? (async () => {
     const now = Date.now();
-    while (starts.length && starts[0] <= now - 3600000) starts.shift();
-    if (starts.length >= (settings.hourlyCap ?? 12)) throw new ServiceError(429, "Trial limit reached.");
+    while (starts.length && starts[0] <= now - sandboxHourMs) starts.shift();
+    if (starts.length >= (settings.hourlyCap ?? defaultSandboxHourlyCap)) {
+      throw new SandboxLimit("hourly", starts[0] + sandboxHourMs);
+    }
     starts.push(now);
-  }
+    return undefined;
+  });
   return async (request: IncomingMessage, response: ServerResponse) => {
+    const wantsPage = request.method === "POST" && request.headers.accept?.includes("text/html");
+    let back = "/inbox";
     try {
       const url = new URL(request.url ?? "/", settings.publicUrl);
       const path = url.pathname;
@@ -210,10 +210,7 @@ export function handler(core: Core, settings: Settings) {
       }
       if (post && path === "/inbox/demo-add") {
         if (!reviewWorkspace) throw new ServiceError(401, "Open your reviewer link to enter the inbox.");
-        const release = await claimDemo();
-        try {
-          await workspaces.trial(reviewWorkspace,trialInput.parse({candidateId:demoCandidate}),{once:true});
-        } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+        await workspaces.trial(reviewWorkspace,trialInput.parse({candidateId:demoCandidate}),{once:true,admit:admitSandbox});
         return redirect(response,"/inbox");
       }
       const demo = /^\/demo-mcp\/([a-f0-9-]+)$/.exec(path);
@@ -278,18 +275,19 @@ export function handler(core: Core, settings: Settings) {
         const input = { candidateId: offer.candidateId, need: offer.need, target: offer.target };
         const calls = settings.publicProbes?.[input.candidateId] ?? [];
         const extraHosts = !browserWorkspace && calls.length ? (settings.publicHosts?.[input.candidateId] ?? []) : [];
+        const wantsJson = request.headers.accept?.includes("application/json");
+        back = settings.sampleId ? "/t/" + settings.sampleId : "/inbox";
         let sendUpdate: ReturnType<typeof stream> | undefined;
-        let release: (() => Promise<void>) | undefined;
         try {
-          release = await claimDemo();
           const trial = trialInput.parse({ ...input, calls, extraHosts });
           const update: NonNullable<Parameters<Core["begin"]>[2]> = progress => {
             sendUpdate?.({ html: sheetFragment(progress) });
           };
           const visitor = !browserWorkspace && !trialAllowed && !reviewerAllowed;
           if (browserWorkspace) {
-            sendUpdate = stream(response);
-            const sheet = await workspaces.trial(browserWorkspace,trial,{browser:{offer,update}});
+            if (!wantsJson && !wantsPage) sendUpdate = stream(response);
+            const sheet = await workspaces.trial(browserWorkspace,trial,{browser:{offer,update},admit:admitSandbox});
+            sendUpdate ??= stream(response);
             if (sheet.state === "already approved") {
               const approved = await core.get(sheet.id);
               if (!approved) throw new ServiceError(404, "Trial not found.");
@@ -297,23 +295,27 @@ export function handler(core: Core, settings: Settings) {
               sendUpdate({ html: sheetFragment(approved,{canReview:true,use,callTools,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
             } else sendUpdate({ html: sheetFragment(sheet,{canReview:true,...await workspaces.reviewOptions(browserWorkspace,sheet.id)}), url: "/t/" + sheet.id });
           } else {
-            const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer);
+            const { pending, execution } = core.begin(trial,false,update,calls.length > 0,offer,undefined,undefined,{admit:admitSandbox});
             if (visitor) response.setHeader("Set-Cookie", reviewCookies.issue(pending.id));
-            sendUpdate = stream(response);
-            sendUpdate({ html: sheetFragment(pending) });
+            if (!wantsJson && !wantsPage) {
+              sendUpdate = stream(response);
+              sendUpdate({ html: sheetFragment(pending) });
+            }
             const sheet = await execution;
+            sendUpdate ??= stream(response);
             sendUpdate({ html: sheetFragment({ ...sheet, decision: null }, { canReview: visitor || reviewerAllowed }), url: "/t/" + sheet.id });
           }
         } catch (error) {
-          (sendUpdate ?? stream(response))({ html: message(error).status === 429 ? capFragment(settings.sampleId) : "<p>The trial could not be completed.</p>" });
-        } finally {
-          await release?.().catch(() => console.error("Could not release trial slot."));
+          if (wantsJson || wantsPage) throw error;
+          (sendUpdate ?? stream(response))({ html: message(error).status === 429 ?
+            capFragment(back,error instanceof SandboxLimit ? error : undefined) : "<p>The trial could not be completed.</p>" });
         }
         return response.end();
       }
       const match = /^\/(?:api\/trials|t)\/([a-f0-9-]+)(\.json|\/decision|\/recheck|\/call|\/allow-hosts|\/reopen-trials|\/revoke-hosts)?$/.exec(path);
       if (match) {
         const id = sheetId.parse(match[1]);
+        back = "/t/" + id;
         const action = match[2];
         const visitorAllowed = reviewCookies.allows(request, id);
         const recorded = core.archived(id);
@@ -333,11 +335,8 @@ export function handler(core: Core, settings: Settings) {
         if (post && action === "/allow-hosts") {
           if (!owner || !ownsReview || recorded) throw new ServiceError(401, "A review token is required.");
           z.strictObject({}).parse(await body(request));
-          const release = await claimDemo();
-          try {
-            const rerun = await workspaces.allowHosts(owner,id);
-            return redirect(response, "/t/" + rerun.id);
-          } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+          const rerun = await workspaces.allowHosts(owner,id,admitSandbox);
+          return redirect(response, "/t/" + rerun.id);
         }
         if (post && (action === "/reopen-trials" || action === "/revoke-hosts")) {
           if (!owner || !ownsReview || recorded) throw new ServiceError(401, "A review token is required.");
@@ -362,39 +361,36 @@ export function handler(core: Core, settings: Settings) {
           try { args = JSON.parse(form.arguments); }
           catch { throw new ServiceError(400, "Send a valid JSON document."); }
           const call = probeInput.parse({tool:form.tool,arguments:args});
-          const release = await claimDemo();
-          try {
-            await workspaces.call(owner,id,call,"review_page");
-          } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+          await workspaces.call(owner,id,call,"review_page",admitSandbox);
           return redirect(response,"/t/" + id + "#use");
         }
         if (post && action === "/recheck") {
-          if (url.searchParams.get("stream") === "1") {
+          if (url.searchParams.get("stream") === "1" && !wantsPage && !request.headers.accept?.includes("application/json")) {
             if (!canReview) throw new ServiceError(401, "A review token is required.");
             const sheet = await core.get(id);
             if (sheet?.state !== "finished" || sheet.decision?.decision !== "approve") {
               throw new ServiceError(404, "Pinned approval not found.");
             }
             const sendUpdate = stream(response);
-            let release: (() => Promise<void>) | undefined;
             try {
-              if (visitorAllowed && !reviewerAllowed && !trialAllowed) release = await claimDemo();
-              const recheck = await workspaces.recheck(owner, id, pending => sendUpdate({ html: sheetFragment(pending) }));
+              const recheck = await workspaces.recheck(owner, id, pending => sendUpdate({ html: sheetFragment(pending) }),admitSandbox);
               const use = owner && ownsReview ? await workspaces.uses(id) : undefined;
               const callTools = owner && ownsReview ? await workspaces.callTools(owner,id) : undefined;
               sendUpdate({ html: sheetFragment(sheet, { canReview, recheck, use, callTools, ...await reviewOptions() }), recheck, url: "/t/" + id + "#decision" });
             } catch (error) {
-              sendUpdate({ html: message(error).status === 429 ? capFragment(settings.sampleId) :
+              sendUpdate({ html: message(error).status === 429 ? capFragment(back,error instanceof SandboxLimit ? error : undefined) :
                 sheetFragment(sheet, { canReview, recheck: await core.getRecheck(id).catch(() => null) }),
                 error: message(error).message });
-            } finally { await release?.().catch(() => console.error("Could not release trial slot.")); }
+            }
             return response.end();
           }
           if (!workspace && !canReview) throw new ServiceError(401, "An agent or review token is required.");
           if (request.headers["transfer-encoding"] || Number(request.headers["content-length"]) > 0) {
             rejectAgentHosts(z.object({ extraHosts: trialInput.shape.extraHosts }).parse(await body(request)).extraHosts);
           }
-          return json(response, 200, await workspaces.recheck(ownsReview ? owner : workspace,id));
+          const recheck = await workspaces.recheck(ownsReview ? owner : workspace,id,undefined,
+            canReview ? admitSandbox : undefined);
+          return wantsPage ? redirect(response,back + "#decision") : json(response,200,recheck);
         }
         if (get && (!action || action === ".json")) {
           const sheet = current;
@@ -416,6 +412,10 @@ export function handler(core: Core, settings: Settings) {
       throw new ServiceError(404, "Page not found.");
     } catch (error) {
       if (response.headersSent) { if (!response.writableEnded) response.end(); return; }
+      if (error instanceof SandboxLimit) {
+        response.setHeader("Retry-After", String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))));
+        if (wantsPage) return send(response,429,await renderSandboxLimit(back,error,settings.github),"text/html; charset=utf-8","same-origin");
+      }
       const problem = message(error);
       json(response, problem.status, { error: problem.message });
     }

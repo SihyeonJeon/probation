@@ -250,7 +250,7 @@ test("streams MCP through HTTP and shares a persistent sheet and human decision"
     });
     assert.equal(forged.status,400);
     const capped = await (await demo()).text();
-    assert.ok(capped.includes("The trial limit has been reached.") && capped.includes("/t/" + sampleId));
+    assert.ok(capped.includes("Hourly sandbox limit reached") && capped.includes("/t/" + sampleId));
     assert.equal(starts, 8);
     const homepage = await (await fetch(base + "/")).text();
     assert.ok(homepage.includes('href="/#trials"') && homepage.includes('id="agent"'));

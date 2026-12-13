@@ -64,13 +64,15 @@ test("private Blob SDK reads, writes, lists, and enforces shared quotas against 
     assert.deepEqual(await other.get("sheet",id), { id });
     await store.saveFind("1".repeat(64),{ at: "saved" });
     assert.deepEqual(await other.loadFind("1".repeat(64)), { at: "saved" });
-    const racing = await Promise.all([store.acquireDemo(2,1), other.acquireDemo(2,1)]);
-    assert.equal(racing.filter(Boolean).length,1);
-    await racing.find(Boolean)?.();
+    const racing = await Promise.allSettled([store.acquireDemo(2,1), other.acquireDemo(2,1)]);
+    const winner = racing.find(result => result.status === "fulfilled");
+    assert.equal(racing.filter(result => result.status === "fulfilled").length,1);
+    assert.equal(racing.find(result => result.status === "rejected")?.reason.reason,"concurrent");
+    await winner?.value();
     const next = await other.acquireDemo(2,1);
     assert.ok(next);
     await next();
-    assert.equal(await store.acquireDemo(2,1),null);
+    await assert.rejects(other.acquireDemo(2,1), { status:429, reason:"hourly" });
   } finally {
     if (former === undefined) delete process.env.VERCEL_BLOB_API_URL;
     else process.env.VERCEL_BLOB_API_URL = former;

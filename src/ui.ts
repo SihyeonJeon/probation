@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { SERVICE_NAME, destinations, difference, noDecisionMessage, probeSucceeded } from "./model.ts";
 import type { Offer } from "./offer.ts";
 import type { Snapshot, TrialInput, Target } from "./model.ts";
-import type { Core, Decision, Recheck, Sheet } from "./core.ts";
+import type { Core, Decision, Recheck, SandboxLimit, Sheet } from "./core.ts";
 import { hostGrantChangedSurface, hostsForReview, type Use, type Workspaces } from "./workspace.ts";
 
 type DisplaySheet = NonNullable<Awaited<ReturnType<Core["get"]>>>;
@@ -532,9 +532,17 @@ export async function renderTrialStart(offer: Offer, token: string, calls: Trial
     escape(token) + '">' + running(pending) + "</section>" });
 }
 
-export function capFragment(sampleId?: string) {
-  return '<h1 class="sheet">Trial</h1><p>The trial limit has been reached.' +
-    (sampleId ? ' <a href="/t/' + attr(sampleId) + '">Open the finished trial</a>.' : "") + "</p>";
+export function capFragment(back: string, limit?: SandboxLimit) {
+  const heading = limit?.reason === "hourly" ? "Hourly sandbox limit reached" :
+    limit ? "All sandbox slots are in use" : "Trial limit reached";
+  const retry = limit?.reason === "hourly"
+    ? "Try again after " + utc(new Date(Math.ceil(limit.retryAt / 60000) * 60000).toISOString()) + "."
+    : limit ? "Try again when a sandbox finishes." : "";
+  return '<h1 class="sheet">' + heading + '</h1>' + (retry ? '<p class="how">' + retry + '</p>' : '') + '<p class="how"><a href="' +
+    escape(back) + '">' + (back === "/inbox" ? "Back to the inbox" : "Back to the sheet") + '</a></p>';
+}
+export function renderSandboxLimit(back: string, limit: SandboxLimit, github?: string) {
+  return template("sheet", { content: capFragment(back,limit), github: gitHub(github) });
 }
 export async function renderSheet(sheet: DisplaySheet, github?: string, view: ReviewDisplay = {}) {
   return template("sheet", { github: gitHub(github), content: sheetFragment(sheet, view) });

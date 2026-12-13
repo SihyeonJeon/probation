@@ -11,6 +11,20 @@ export class ServiceError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
+export class SandboxLimit extends ServiceError {
+  readonly reason: "hourly" | "concurrent";
+  readonly retryAt: number;
+  constructor(reason: SandboxLimit["reason"], retryAt: number) {
+    super(429, reason === "hourly" ? "Trial limit reached." : "All trial slots are in use.");
+    this.reason = reason;
+    this.retryAt = retryAt;
+  }
+}
+export const defaultSandboxHourlyCap = 6;
+export const sandboxHourMs = 3600000;
+export type AdmitSandbox = () => Promise<(() => Promise<void>) | undefined>;
+const releaseSandbox = (release?: () => Promise<void>) =>
+  release?.().catch(() => console.error("Could not release trial slot."));
 type Options = {
   index: IndexClient; sandbox: Sandbox; store: EvidenceStore; maxRunning?: number; publicUrl: string; extraHosts: Set<string>;
   receiptKey?: KeyObject; receiptRequester?: string; submitReceipts?: boolean;
@@ -18,7 +32,7 @@ type Options = {
 export type Sheet = Awaited<ReturnType<Core["execute"]>>;
 export type Recheck = Awaited<ReturnType<Core["recheck"]>>;
 export type Decision = { decision: "approve" | "reject"; at: string; hash: string | null; note: string; extraHosts?: string[] };
-type ExecutionOptions = { recheck?: boolean; reviewerHosts?: string[] };
+type ExecutionOptions = { recheck?: boolean; reviewerHosts?: string[]; admit?: AdmitSandbox };
 export type Pending = { name?: string; target?: Target; calls: TrialInput["calls"]; id: string; state: "running"; need?: string; candidateId: string; startedAt: string; workspaceId?: string;
   stages: { name: string; ms: number }[] };
 
@@ -113,7 +127,7 @@ export class Core {
   async getRecheck(id: string) {
     return this.options.store.get<Recheck>("recheck", id);
   }
-  async recheck(id: string, update?: (pending: Pending) => void, baseline?: Tool[], pinnedHosts?: string[]) {
+  async recheck(id: string, update?: (pending: Pending) => void, baseline?: Tool[], pinnedHosts?: string[], admit?: AdmitSandbox) {
     const pinned = await this.options.store.get<Sheet>("sheet", id);
     const decision = await this.options.store.get<Decision>("decision", id);
     if (!pinned?.target || decision?.decision !== "approve" || !decision.hash) {
@@ -127,7 +141,7 @@ export class Core {
       extraHosts: pinnedHosts ? [] : (decision.extraHosts ?? pinned.extraHosts).filter(host => !pinned.reviewerHosts?.includes(host)), calls,
     }, true, current => update?.({ ...current, name: pinned.candidate.untrustedData.name }), false,
       { candidateId: pinned.candidateId, target: pinned.target, name: pinned.candidate.untrustedData.name ?? pinned.candidateId },
-      pinned.workspaceId, approvedTools, { recheck: true, reviewerHosts: pinnedHosts ?? pinned.reviewerHosts });
+      pinned.workspaceId, approvedTools, { recheck: true, reviewerHosts: pinnedHosts ?? pinned.reviewerHosts, admit });
     const trial = await execution;
     const result = {
       trial, approvedHash, approvedTools,
@@ -154,14 +168,20 @@ export class Core {
   async defaultTarget(candidateId: string) {
     return targets(await this.options.index.details(candidateId))[0];
   }
-  async gateway(request: Parameters<Sandbox["run"]>[0]) {
+  async gateway(request: Parameters<Sandbox["run"]>[0], admit?: AdmitSandbox) {
     this.reserve();
     this.activeCalls++;
-    try { return await this.options.sandbox.run(request); }
-    finally { this.activeCalls--; }
+    let release: Awaited<ReturnType<AdmitSandbox>> = undefined;
+    try {
+      release = await admit?.();
+      return await this.options.sandbox.run(request);
+    } finally {
+      await releaseSandbox(release);
+      this.activeCalls--;
+    }
   }
   private reserve() {
-    if (this.running.size + this.activeCalls >= (this.options.maxRunning ?? 3)) throw new ServiceError(429, "All trial slots are in use.");
+    if (this.running.size + this.activeCalls >= (this.options.maxRunning ?? 3)) throw new SandboxLimit("concurrent", Date.now() + 5000);
   }
   checkServiceHosts(hosts: string[]) {
     if (hosts.some(host => !this.options.extraHosts.has(host))) {
@@ -190,7 +210,7 @@ export class Core {
     return { pending, execution };
   }
   async execute(input: TrialInput, pending: Pending, fresh: boolean, update?: (pending: Pending) => void, preset = false, offered?: Offer,
-    expectedTools?: Tool[], { recheck = false, reviewerHosts }: ExecutionOptions = {}) {
+    expectedTools?: Tool[], { recheck = false, reviewerHosts, admit }: ExecutionOptions = {}) {
     const started = performance.now();
     const index = input.candidateId === "ag_probationdemo" && offered ?
       { unavailable: [], requests: [] } as Awaited<ReturnType<IndexClient["details"]>> : await this.options.index.details(input.candidateId, fresh);
@@ -222,6 +242,7 @@ export class Core {
       run = { probe: { failure: fail!, calls: [], timingsMs: {} }, cleanup: "not_created", ms: 0,
         networkMethod: "No sandbox ran." };
     } else {
+      const release = await admit?.();
       try {
         run = await this.options.sandbox.run({ target, calls: input.calls, extraHosts: input.extraHosts, expectedTools: expected, preset },
           (name, ms) => stage(name, sandboxStart + ms));
@@ -229,7 +250,7 @@ export class Core {
       } catch {
         run = { probe: { failure: { stage: "sandbox", code: "sandbox_unavailable" }, calls: [], timingsMs: {} },
           cleanup: "unknown", ms: 0, networkMethod: "No network report was available." };
-      }
+      } finally { await releaseSandbox(release); }
     }
     const tools = run.probe.tools;
     const surface = tools ? {

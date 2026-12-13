@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { Core, ServiceError, type Sheet } from "./core.ts";
+import { Core, SandboxLimit, ServiceError, type AdmitSandbox, type Sheet } from "./core.ts";
 import { canonical, couldNotTry, difference, host, normalize, probeSucceeded, sameTarget, sha, sheetId, type ProbeResult, type Snapshot, type Target, type Tool, type TrialInput } from "./model.ts";
 import type { Kind } from "./store.ts";
 import type { remoteGateway } from "./remote-gateway.ts";
@@ -82,7 +82,7 @@ export function failedProbeMessage(sheet: Pick<Sheet, "calls" | "network"> & Par
     : "A probe call failed. Compare the arguments with the tool's input schema and run the trial again, or try another candidate from find.";
 }
 type BrowserTrial = { offer: Offer; update: NonNullable<Parameters<Core["begin"]>[2]> };
-type TrialOptions = { browser?: BrowserTrial; once?: boolean };
+type TrialOptions = { browser?: BrowserTrial; once?: boolean; admit?: AdmitSandbox };
 
 export class Workspaces {
   private readonly core: Core;
@@ -231,7 +231,7 @@ export class Workspaces {
     await this.append("workspace-trial",id,slots,trialLimit,{id:sheet.id});
     return this.evidence(id, sheet.id);
   }
-  async allowHosts(id: string, trial: string) {
+  async allowHosts(id: string, trial: string, admit?: AdmitSandbox) {
     return this.locked(id, async () => {
       const sheet = await this.owned(id,trial);
       if (sheet.state !== "finished" || !sheet.target || this.core.archived(trial)) throw new ServiceError(404, "Trial not found in this workspace.");
@@ -243,12 +243,13 @@ export class Workspaces {
       const input: TrialInput = { candidateId:sheet.candidateId, target:sheet.target, need:sheet.need,
         calls:sheet.requestedCalls ?? sheet.calls.items.map(({tool,arguments:args}) => ({tool,arguments:args ?? {}})),
         extraHosts:[] };
+      const rerun = await this.saveTrial(id,slots,this.core.begin(input,false,undefined,false,undefined,id,
+        sheet.surface?.untrustedData.tools,{reviewerHosts:hosts,admit}).execution);
       await this.saveGrant(id,sheet.target,hosts);
-      return this.saveTrial(id,slots,this.core.begin(input,false,undefined,false,undefined,id,
-        sheet.surface?.untrustedData.tools,{reviewerHosts:hosts}).execution);
+      return rerun;
     });
   }
-  async trial(id: string, input: TrialInput, {browser,once}: TrialOptions = {}) {
+  async trial(id: string, input: TrialInput, {browser,once,admit}: TrialOptions = {}) {
     return this.locked(id, async () => {
       rejectAgentHosts(input.extraHosts);
       const { ids, slots } = await this.trialIds(id);
@@ -286,7 +287,7 @@ export class Workspaces {
       if (effective.calls.length && !expected && !browser) throw new ServiceError(409, "Run a listing trial of this target in the workspace before probing it.");
       const reviewerHosts = await this.hostGrant(id,effective.target);
       return this.saveTrial(id,slots,this.core.begin(effective, false, browser?.update, !!browser && effective.calls.length > 0,
-        browser?.offer ?? demo, id, expected, {reviewerHosts}).execution);
+        browser?.offer ?? demo, id, expected, {reviewerHosts,admit}).execution);
     });
   }
   async owned(id: string, trial: string) {
@@ -351,14 +352,14 @@ export class Workspaces {
         throw new ServiceError(409, "This surface already has a decision.");
     });
   }
-  async recheck(id: string | undefined, trial: string, progress?: Parameters<Core["recheck"]>[1]) {
+  async recheck(id: string | undefined, trial: string, progress?: Parameters<Core["recheck"]>[1], admit?: AdmitSandbox) {
     const sheet = await this.evidence(id,trial);
-    if (!sheet.workspaceId) return this.core.recheck(trial,progress,undefined,id ? [] : undefined);
+    if (!sheet.workspaceId) return this.core.recheck(trial,progress,undefined,id ? [] : undefined,admit);
     return this.locked(sheet.workspaceId, async () => {
       if (id !== sheet.workspaceId) throw new ServiceError(404, "Trial not found in this workspace.");
       const entry = await this.entry(sheet.workspaceId!,trial);
       if (entry?.state !== "in use" || !entry.pin) throw new ServiceError(409, "This server needs approval in the Probation inbox.");
-      return this.core.recheck(trial,progress,entry.pin.tools,entry.pin.extraHosts ?? []);
+      return this.core.recheck(trial,progress,entry.pin.tools,entry.pin.extraHosts ?? [],admit);
     });
   }
   async approved(id: string) {
@@ -380,7 +381,7 @@ export class Workspaces {
     if (entry?.state !== "in use" || !entry.pin || !this.supports(entry.target)) return [];
     return entry.pin.tools;
   }
-  async call(id: string, trial: string, call: Call, source?: Use["source"]) {
+  async call(id: string, trial: string, call: Call, source?: Use["source"], admit?: AdmitSandbox) {
     return this.locked(id, async () => {
       const sheet = await this.owned(id,trial);
       const entry = await this.entry(id,trial);
@@ -399,6 +400,7 @@ export class Workspaces {
       let result: ProbeResult["calls"][number] | undefined;
       let changes: ReturnType<typeof difference> | undefined;
       let reason: string | undefined;
+      let limit: SandboxLimit | undefined;
       try {
         if (entry.state !== "in use" || !entry.pin) {
           use.refusal = entry.state === "held" ? "held" : entry.state === "stopped" ? "stopped" : "not approved";
@@ -418,7 +420,7 @@ export class Workspaces {
           if (direct && entry.target.kind === "remote") probe = await direct(entry.target.url,entry.pin.hash,call);
           else {
             const run = await this.core.gateway({ target: entry.target, calls: [call], extraHosts: entry.pin.extraHosts ?? [],
-              expectedTools: entry.pin.tools });
+              expectedTools: entry.pin.tools },admit);
             probe = run.probe;
             sandboxComplete = run.cleanup === "destroyed";
           }
@@ -445,11 +447,13 @@ export class Workspaces {
         if (result && (result.summary || result.untrustedData !== undefined))
           use.untrustedData.result = result.summary ?? describe(result.untrustedData);
       } catch (error) {
+        if (error instanceof SandboxLimit && admit) limit = error;
         use.status = "unavailable";
         reason = error instanceof ServiceError ? error.message : "The gateway did not complete the request.";
       }
       use.ms = Math.round(performance.now() - start);
       await this.core.workspaceStore.put("use-log",trial,log);
+      if (limit) throw limit;
       return { status: use.status, reason, changes: changes && { untrustedData: changes },
         check: { surface: use.surface, forwarded: use.forwarded, ms: use.ms, location: use.location,
           checkMs: use.checkMs, sandboxMs: use.location === "sandbox" ? use.checkMs : undefined, toolMs: result?.ms },
